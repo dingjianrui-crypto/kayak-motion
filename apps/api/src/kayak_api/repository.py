@@ -16,6 +16,8 @@ from kayak_api.models import (
     MetricValue,
     OverlayExportResponse,
     PoseSummary,
+    SegmentationRequest,
+    SegmentationSummary,
     ValidationIssue,
     ValidationOutcome,
     VideoMetadata,
@@ -59,6 +61,9 @@ class SQLiteAnalysisRepository:
                     pose_object_key TEXT,
                     metric_summary_json TEXT,
                     metric_object_key TEXT,
+                    segmentation_request_json TEXT NOT NULL DEFAULT '{"enabled": false}',
+                    segmentation_summary_json TEXT,
+                    segmentation_object_key TEXT,
                     capabilities_json TEXT NOT NULL DEFAULT '[]',
                     object_key TEXT NOT NULL,
                     processing_version TEXT NOT NULL,
@@ -97,6 +102,14 @@ class SQLiteAnalysisRepository:
             self._ensure_column(connection, "analyses", "pose_object_key", "TEXT")
             self._ensure_column(connection, "analyses", "metric_summary_json", "TEXT")
             self._ensure_column(connection, "analyses", "metric_object_key", "TEXT")
+            self._ensure_column(
+                connection,
+                "analyses",
+                "segmentation_request_json",
+                "TEXT NOT NULL DEFAULT '{\"enabled\": false}'",
+            )
+            self._ensure_column(connection, "analyses", "segmentation_summary_json", "TEXT")
+            self._ensure_column(connection, "analyses", "segmentation_object_key", "TEXT")
 
     async def create(
         self,
@@ -112,8 +125,9 @@ class SQLiteAnalysisRepository:
                 INSERT INTO analyses (
                     id, filename, content_type, expected_size_bytes, declared_view,
                     status, progress_percent, status_message, object_key,
+                    segmentation_request_json,
                     processing_version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     analysis_id,
@@ -125,6 +139,7 @@ class SQLiteAnalysisRepository:
                     0,
                     "Waiting for video upload",
                     object_key,
+                    request.segmentation.model_dump_json(),
                     "validation-spike-v1",
                     now.isoformat(),
                     now.isoformat(),
@@ -180,6 +195,8 @@ class SQLiteAnalysisRepository:
             "pose_object_key",
             "metric_summary_json",
             "metric_object_key",
+            "segmentation_summary_json",
+            "segmentation_object_key",
             "capabilities_json",
             "error_code",
         }
@@ -227,6 +244,7 @@ class SQLiteAnalysisRepository:
             AnalysisStatus.VALIDATING.value,
             AnalysisStatus.EXTRACTING_POSE.value,
             AnalysisStatus.COMPUTING_METRICS.value,
+            AnalysisStatus.SEGMENTING_OBJECTS.value,
             AnalysisStatus.GENERATING_ARTIFACTS.value,
         }
         now = utc_now()
@@ -334,6 +352,14 @@ class SQLiteAnalysisRepository:
                 if row["metric_summary_json"]
                 else None
             ),
+            segmentation_enabled=SegmentationRequest.model_validate(
+                json.loads(row["segmentation_request_json"] or '{"enabled": false}')
+            ).enabled,
+            segmentation_summary=(
+                SegmentationSummary.model_validate(json.loads(row["segmentation_summary_json"]))
+                if row["segmentation_summary_json"]
+                else None
+            ),
             capabilities=json.loads(row["capabilities_json"] or "[]"),
             processing_version=row["processing_version"],
             error_code=row["error_code"],
@@ -366,6 +392,20 @@ class SQLiteAnalysisRepository:
         if row is None:
             raise AnalysisNotFoundError(analysis_id)
         return row["metric_object_key"]
+
+    async def get_segmentation_request(self, analysis_id: str) -> SegmentationRequest:
+        row = await self._run(self._get_row_sync, analysis_id)
+        if row is None:
+            raise AnalysisNotFoundError(analysis_id)
+        return SegmentationRequest.model_validate(
+            json.loads(row["segmentation_request_json"] or '{"enabled": false}')
+        )
+
+    async def get_segmentation_object_key(self, analysis_id: str) -> str | None:
+        row = await self._run(self._get_row_sync, analysis_id)
+        if row is None:
+            raise AnalysisNotFoundError(analysis_id)
+        return row["segmentation_object_key"]
 
     async def create_export(
         self,

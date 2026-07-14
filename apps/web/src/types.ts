@@ -1,4 +1,11 @@
 export type ViewType = "FRONT" | "SIDE";
+export type MetricStripPosition = "TOP" | "BOTTOM";
+export type PaddleAngleReference = "BOAT" | "HORIZONTAL" | "VERTICAL";
+export type SegmentationDetectionMode =
+  | "RECALL_FIRST"
+  | "BALANCED"
+  | "FAST_TRACKING"
+  | "CUSTOM";
 
 export type AnalysisStatus =
   | "CREATED"
@@ -8,6 +15,7 @@ export type AnalysisStatus =
   | "VALIDATING"
   | "EXTRACTING_POSE"
   | "COMPUTING_METRICS"
+  | "SEGMENTING_OBJECTS"
   | "GENERATING_ARTIFACTS"
   | "COMPLETED"
   | "REJECTED"
@@ -26,6 +34,17 @@ export interface CreateAnalysisResponse {
   analysis_id: string;
   status: AnalysisStatus;
   upload_plan: UploadPlan;
+}
+
+export interface SegmentationRequest {
+  enabled: boolean;
+  text_prompt: string;
+  detection_mode: SegmentationDetectionMode;
+  redetect_interval_frames: number;
+  max_detections_per_frame: number;
+  score_threshold: number;
+  dedupe_iou_threshold: number;
+  working_max_dimension: number;
 }
 
 export interface ValidationIssue {
@@ -96,6 +115,37 @@ export interface MetricResult {
   frames: MetricFrame[];
 }
 
+export interface SegmentationSummary {
+  model_name: string | null;
+  job_id: string;
+  prompts: string[];
+  frame_count: number;
+  angle_count: number;
+  mean_paddle_to_boat_degrees: number | null;
+  mean_paddle_to_horizontal_degrees: number | null;
+  mean_paddle_to_vertical_degrees: number | null;
+  mean_boat_to_horizontal_degrees: number | null;
+}
+
+export interface SegmentationAngleFrame {
+  timestamp_ms: number;
+  frame_index: number | null;
+  paddle_instance_id: string | null;
+  boat_instance_id: string | null;
+  paddle_to_boat_degrees: number | null;
+  paddle_to_horizontal_degrees: number | null;
+  paddle_to_vertical_degrees: number | null;
+  boat_to_horizontal_degrees: number | null;
+  paddle_centerline_xyxy: [number, number, number, number];
+  boat_centerline_xyxy: [number, number, number, number] | null;
+}
+
+export interface SegmentationResult {
+  schema_version: number;
+  summary: SegmentationSummary;
+  frames: SegmentationAngleFrame[];
+}
+
 export interface OverlayExport {
   id: string;
   analysis_id: string;
@@ -125,6 +175,8 @@ export interface Analysis {
   video_metadata: VideoMetadata | null;
   pose_summary: PoseSummary | null;
   metric_summary: Record<string, MetricValue> | null;
+  segmentation_enabled: boolean;
+  segmentation_summary: SegmentationSummary | null;
   capabilities: string[];
   processing_version: string;
   error_code: string | null;

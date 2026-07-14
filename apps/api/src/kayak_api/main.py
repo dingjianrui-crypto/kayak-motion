@@ -18,10 +18,13 @@ from kayak_api.models import (
     AnalysisStatus,
     CreateAnalysisRequest,
     CreateAnalysisResponse,
+    CreateOverlayExportRequest,
     ExportStatus,
     HealthResponse,
     JobMessage,
+    MetricStripPosition,
     OverlayExportResponse,
+    PaddleAngleReference,
     UploadMode,
     UploadPlan,
 )
@@ -82,6 +85,11 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
+    allow_origin_regex=(
+        r"^http://(localhost|127\.0\.0\.1):517[3-9]$"
+        if settings.env == "development"
+        else None
+    ),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Content-Type"],
@@ -307,6 +315,40 @@ async def get_metric_result(
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@app.get("/api/v1/analyses/{analysis_id}/segmentation", response_model=None)
+async def get_segmentation_result(
+    analysis_id: str,
+    service: Services,
+    from_ms: Annotated[int, Query(ge=0)] = 0,
+    to_ms: Annotated[int | None, Query(ge=0)] = None,
+) -> JSONResponse:
+    try:
+        analysis = await service.repository.get(analysis_id)
+        if "PADDLE_BOAT_ANGLES" not in analysis.capabilities:
+            raise HTTPException(status_code=409, detail="Segmentation angles are not available")
+        segmentation_key = await service.repository.get_segmentation_object_key(analysis_id)
+        if not segmentation_key:
+            raise HTTPException(status_code=404, detail="Segmentation artifact not found")
+        payload = await service.storage.read_json(segmentation_key)
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=500, detail="Segmentation artifact is invalid")
+        frames = payload.get("frames", [])
+        if not isinstance(frames, list):
+            raise HTTPException(status_code=500, detail="Segmentation frame data is invalid")
+        upper = to_ms if to_ms is not None else 2**63 - 1
+        payload["frames"] = [
+            frame
+            for frame in frames
+            if isinstance(frame, dict)
+            and from_ms <= int(frame.get("timestamp_ms", -1)) <= upper
+        ]
+        return JSONResponse(payload)
+    except AnalysisNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Analysis not found") from error
+    except StorageError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.post(
     "/api/v1/analyses/{analysis_id}/overlay-exports",
     response_model=OverlayExportResponse,
@@ -315,13 +357,47 @@ async def get_metric_result(
 async def create_overlay_export(
     analysis_id: str,
     service: Services,
+    payload: CreateOverlayExportRequest | None = None,
 ) -> OverlayExportResponse:
     try:
+        metric_strip_position = (
+            payload.metric_strip_position if payload else MetricStripPosition.BOTTOM
+        )
+        paddle_angle_label_position = (
+            payload.paddle_angle_label_position if payload else None
+        )
+        export_paddle_angles = payload.export_paddle_angles if payload else False
+        paddle_angle_reference = (
+            payload.paddle_angle_reference if payload else PaddleAngleReference.BOAT
+        )
+        portrait_center_gap_ratio = (
+            payload.portrait_center_gap_ratio if payload else 0.24
+        )
+        include_final_statistics = payload.include_final_statistics if payload else True
         analysis = await service.repository.get(analysis_id)
         if analysis.status != AnalysisStatus.COMPLETED:
             raise HTTPException(status_code=409, detail="Analysis is not complete")
         if "POSE_LANDMARKS" not in analysis.capabilities:
             raise HTTPException(status_code=409, detail="Pose landmarks are unavailable")
+        if export_paddle_angles and "PADDLE_BOAT_ANGLES" not in analysis.capabilities:
+            raise HTTPException(status_code=409, detail="Paddle angles are unavailable")
+        if export_paddle_angles:
+            paddle_angle_label_position = (
+                MetricStripPosition.TOP
+                if metric_strip_position == MetricStripPosition.BOTTOM
+                else MetricStripPosition.BOTTOM
+            )
+            if (
+                paddle_angle_reference == PaddleAngleReference.BOAT
+                and (
+                    not analysis.segmentation_summary
+                    or len(analysis.segmentation_summary.prompts) <= 1
+                )
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Boat reference requires multiple segmentation prompts",
+                )
         export_id = f"exp_{uuid.uuid4().hex}"
         output_key = (
             f"local/{analysis_id[3:5]}/{analysis_id}/exports/"
@@ -338,6 +414,12 @@ async def create_overlay_export(
                 job_type="RENDER_OVERLAY",
                 analysis_id=analysis_id,
                 export_id=export_id,
+                metric_strip_position=metric_strip_position,
+                paddle_angle_label_position=paddle_angle_label_position,
+                portrait_center_gap_ratio=portrait_center_gap_ratio,
+                include_final_statistics=include_final_statistics,
+                export_paddle_angles=export_paddle_angles,
+                paddle_angle_reference=paddle_angle_reference,
             )
         )
         return created

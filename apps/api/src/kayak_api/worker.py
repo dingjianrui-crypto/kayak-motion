@@ -17,6 +17,7 @@ from kayak_api.models import (
 )
 from kayak_api.pose import PoseEstimator, PoseNotConfiguredError
 from kayak_api.repository import SQLiteAnalysisRepository
+from kayak_api.sam3 import Sam3Client, Sam3Error
 from kayak_api.storage import LocalBlobStore
 from kayak_api.video import VideoProbeError, probe_video, validate_metadata
 
@@ -152,6 +153,8 @@ class AnalysisWorker:
 
             metric_summary_json: str | None = None
             metric_object_key: str | None = None
+            segmentation_summary_json: str | None = None
+            segmentation_object_key: str | None = None
             capabilities = ["VIDEO_METADATA", "POSE_LANDMARKS", "SKELETON_OVERLAY"]
             await self.repository.update_status(
                 job.analysis_id,
@@ -188,11 +191,71 @@ class AnalysisWorker:
                     )
                 )
 
+            if analysis.segmentation_enabled:
+                segmentation_request = await self.repository.get_segmentation_request(
+                    job.analysis_id
+                )
+                if self.settings.sam3_base_url:
+                    await self.repository.update_status(
+                        job.analysis_id,
+                        AnalysisStatus.SEGMENTING_OBJECTS,
+                        90,
+                        "Segmenting paddle and boat centerlines with SAM3",
+                    )
+                    try:
+                        client = Sam3Client(
+                            self.settings.sam3_base_url,
+                            poll_interval_seconds=self.settings.sam3_poll_interval_seconds,
+                            timeout_seconds=self.settings.sam3_timeout_seconds,
+                            job_timeout_seconds=self.settings.sam3_job_timeout_seconds,
+                        )
+                        segmentation_payload = await client.segment_video(
+                            path,
+                            filename=analysis.filename,
+                            mime_type=analysis.content_type,
+                            request=segmentation_request,
+                            idempotency_key=f"{job.analysis_id}-segmentation",
+                        )
+                        segmentation_object_key = (
+                            f"local/{job.analysis_id[3:5]}/{job.analysis_id}/results/"
+                            "segmentation.json"
+                        )
+                        await self.storage.put_json(
+                            segmentation_object_key,
+                            segmentation_payload,
+                        )
+                        segmentation_summary_json = json.dumps(
+                            segmentation_payload["summary"]
+                        )
+                        capabilities.extend(["OBJECT_SEGMENTATION", "PADDLE_BOAT_ANGLES"])
+                    except Sam3Error as error:
+                        outcome = ValidationOutcome.ACCEPTED_WITH_LIMITATIONS
+                        pose_issues.append(
+                            ValidationIssue(
+                                code="SEGMENTATION_FAILED",
+                                message="SAM3 segmentation could not complete for this video.",
+                                guidance=str(error),
+                            )
+                        )
+                else:
+                    outcome = ValidationOutcome.ACCEPTED_WITH_LIMITATIONS
+                    pose_issues.append(
+                        ValidationIssue(
+                            code="SEGMENTATION_UNCONFIGURED",
+                            message="Object segmentation was requested but SAM3 is not configured.",
+                            guidance="Set KAYAK_SAM3_BASE_URL to the SAM3 service base URL.",
+                        )
+                    )
+
             await self.repository.update_status(
                 job.analysis_id,
                 AnalysisStatus.COMPLETED,
                 100,
-                "Body-landmark extraction complete",
+                (
+                    "Body-landmark and object-angle extraction complete"
+                    if segmentation_summary_json
+                    else "Body-landmark extraction complete"
+                ),
                 validation_outcome=outcome,
                 validation_issues_json=json.dumps(
                     [issue.model_dump(mode="json") for issue in pose_issues]
@@ -202,6 +265,8 @@ class AnalysisWorker:
                 pose_object_key=pose_key,
                 metric_summary_json=metric_summary_json,
                 metric_object_key=metric_object_key,
+                segmentation_summary_json=segmentation_summary_json,
+                segmentation_object_key=segmentation_object_key,
                 capabilities_json=json.dumps(capabilities),
             )
         except PoseNotConfiguredError as error:
@@ -252,15 +317,25 @@ class AnalysisWorker:
             if not pose_key:
                 raise OverlayExportError("Pose landmarks are unavailable")
             metric_key = await self.repository.get_metric_object_key(job.analysis_id)
+            segmentation_key = (
+                await self.repository.get_segmentation_object_key(job.analysis_id)
+                if job.export_paddle_angles
+                else None
+            )
             source_key = await self.repository.get_object_key(job.analysis_id)
             output_key = await self.repository.get_export_object_key(export_id)
 
             pose_payload = await self.storage.read_json(pose_key)
             metric_payload = await self.storage.read_json(metric_key) if metric_key else None
+            segmentation_payload = (
+                await self.storage.read_json(segmentation_key) if segmentation_key else None
+            )
             if not isinstance(pose_payload, dict):
                 raise OverlayExportError("Pose artifact is invalid")
             if metric_payload is not None and not isinstance(metric_payload, dict):
                 raise OverlayExportError("Metric artifact is invalid")
+            if job.export_paddle_angles and not isinstance(segmentation_payload, dict):
+                raise OverlayExportError("Segmentation angle artifact is invalid")
 
             await self.repository.update_export(
                 export_id,
@@ -281,6 +356,16 @@ class AnalysisWorker:
                 analysis.video_metadata.frame_rate,
                 pose_payload,
                 metric_payload,
+                job.metric_strip_position.value,
+                portrait_center_gap_ratio=job.portrait_center_gap_ratio,
+                include_final_statistics=job.include_final_statistics,
+                segmentation_payload=segmentation_payload,
+                paddle_angle_reference=job.paddle_angle_reference.value,
+                paddle_angle_label_position=(
+                    job.paddle_angle_label_position.value
+                    if job.paddle_angle_label_position
+                    else None
+                ),
             )
             await self.repository.update_export(
                 export_id,

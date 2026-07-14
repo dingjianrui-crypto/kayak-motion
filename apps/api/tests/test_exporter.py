@@ -120,3 +120,81 @@ def test_overlay_export_preserves_dimensions_audio_and_front_statistics(
     assert any(stream["codec_type"] == "audio" for stream in streams)
     assert statistics_profiles
     assert set(statistics_profiles) == {"FRONT"}
+
+    statistics_profiles.clear()
+    exporter.render_overlay_video(
+        source,
+        tmp_path / "overlay-no-stats.mp4",
+        width=320,
+        height=240,
+        frame_rate=10,
+        pose_payload=pose_payload,
+        metric_payload=metric_payload,
+        include_final_statistics=False,
+    )
+    assert statistics_profiles == []
+
+
+def test_metric_strip_positions_are_symmetric_around_video_center() -> None:
+    width = 1280
+    height = 720
+    item_height = 54
+
+    top_y = exporter._metric_strip_y(width, height, item_height, "TOP")
+    bottom_y = exporter._metric_strip_y(width, height, item_height, "BOTTOM")
+
+    top_center = top_y + item_height / 2
+    bottom_center = bottom_y + item_height / 2
+    video_center = height / 2
+    assert video_center - top_center == bottom_center - video_center
+
+
+def test_portrait_metric_strip_positions_move_closer_to_center() -> None:
+    width = 720
+    height = 1280
+    item_height = 54
+
+    top_y = exporter._metric_strip_y(width, height, item_height, "TOP")
+    bottom_y = exporter._metric_strip_y(width, height, item_height, "BOTTOM")
+
+    top_center = top_y + item_height / 2
+    bottom_center = bottom_y + item_height / 2
+    video_center = height / 2
+    old_margin = max(18, round(height * 0.06))
+    old_top_center = old_margin + item_height / 2
+    old_bottom_center = height - item_height - old_margin + item_height / 2
+
+    assert video_center - top_center < video_center - old_top_center
+    assert bottom_center - video_center < old_bottom_center - video_center
+    assert video_center - top_center >= height * 0.24
+    assert bottom_center - video_center >= height * 0.24
+
+
+def test_portrait_metric_strip_distance_is_configurable() -> None:
+    width = 720
+    height = 1280
+    item_height = 54
+
+    near_top_y = exporter._metric_strip_y(width, height, item_height, "TOP", 0.20)
+    far_top_y = exporter._metric_strip_y(width, height, item_height, "TOP", 0.30)
+    near_bottom_y = exporter._metric_strip_y(width, height, item_height, "BOTTOM", 0.20)
+    far_bottom_y = exporter._metric_strip_y(width, height, item_height, "BOTTOM", 0.30)
+
+    assert far_top_y < near_top_y
+    assert far_bottom_y > near_bottom_y
+
+
+def test_paddle_angle_cadence_estimates_spm_from_angle_peaks() -> None:
+    angles = [0, 10, 20, 10, 0, 10, 20, 10, 0]
+    frames = [
+        {
+            "timestamp_ms": index * 250,
+            "paddle_to_horizontal_degrees": angle,
+        }
+        for index, angle in enumerate(angles)
+    ]
+
+    cadence = exporter._estimate_spm_by_timestamp(frames, "HORIZONTAL")
+
+    assert cadence[1500]["instant_spm"] == 60
+    assert cadence[1500]["average_spm"] == 60

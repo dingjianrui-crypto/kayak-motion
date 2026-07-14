@@ -22,6 +22,9 @@ The current implementation provides:
 - draw confidence-gated angle arcs and labels on the relevant joints or
   reference lines;
 - report lowest, average, and highest clip values for supported measurements;
+- optionally run SAM3 object segmentation for paddle and boat prompts, then
+  calculate paddle-to-boat, paddle-to-horizontal, paddle-to-vertical, and
+  boat-to-horizontal centerline angles;
 - export an MP4 with the skeleton and available metrics burned into the video
   while preserving the source width, height, frame rate, and audio; and
 - expose explicit processing status without fabricating unavailable metrics.
@@ -67,11 +70,25 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://127.0.0.1:5173` or `http://localhost:5173`.
 
 Local mode uses SQLite, filesystem object storage, and an in-memory queue. The
 service interfaces are designed for later PostgreSQL, Volcengine TOS, and Redis
 adapters.
+
+Object segmentation is optional. To enable it, run a compatible SAM3 service and
+set `KAYAK_SAM3_BASE_URL` to its base URL, for example:
+
+```bash
+KAYAK_SAM3_BASE_URL=http://127.0.0.1:8010
+```
+
+When selected in the upload form, the API uploads the stored source video to
+SAM3, creates a segmentation job with the configured text prompts and detection
+settings, stores the result manifest plus frame-level angle records, and exposes
+them through `/api/v1/analyses/{analysis_id}/segmentation`. If SAM3 is not
+configured or the segmentation job fails, the body-motion analysis can still
+complete with a validation issue explaining what happened.
 
 The pose overlay currently assumes landscape video without rotation metadata.
 Video normalization, trajectory charts, and side-view measurements remain

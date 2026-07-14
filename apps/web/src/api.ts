@@ -2,8 +2,12 @@ import type {
   Analysis,
   CreateAnalysisResponse,
   MetricResult,
+  MetricStripPosition,
   OverlayExport,
+  PaddleAngleReference,
   PoseResult,
+  SegmentationRequest,
+  SegmentationResult,
   UploadPlan,
   ViewType,
 } from "./types";
@@ -25,6 +29,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
 export async function createAnalysis(
   file: File,
   declaredView: ViewType,
+  segmentation: SegmentationRequest,
 ): Promise<CreateAnalysisResponse> {
   const response = await fetch("/api/v1/analyses", {
     method: "POST",
@@ -34,6 +39,7 @@ export async function createAnalysis(
       content_type: file.type || "application/octet-stream",
       size_bytes: file.size,
       declared_view: declaredView,
+      segmentation,
     }),
   });
   return parseResponse<CreateAnalysisResponse>(response);
@@ -90,9 +96,31 @@ export async function getMetrics(analysisId: string): Promise<MetricResult> {
   return parseResponse<MetricResult>(response);
 }
 
-export async function createOverlayExport(analysisId: string): Promise<OverlayExport> {
+export async function getSegmentation(analysisId: string): Promise<SegmentationResult> {
+  const response = await fetch(`/api/v1/analyses/${analysisId}/segmentation`);
+  return parseResponse<SegmentationResult>(response);
+}
+
+export async function createOverlayExport(
+  analysisId: string,
+  metricStripPosition: MetricStripPosition,
+  paddleAnglePosition: MetricStripPosition | null,
+  portraitCenterGapRatio: number,
+  includeFinalStatistics: boolean,
+  exportPaddleAngles: boolean,
+  paddleAngleReference: PaddleAngleReference,
+): Promise<OverlayExport> {
   const response = await fetch(`/api/v1/analyses/${analysisId}/overlay-exports`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      metric_strip_position: metricStripPosition,
+      paddle_angle_label_position: paddleAnglePosition,
+      portrait_center_gap_ratio: portraitCenterGapRatio,
+      include_final_statistics: includeFinalStatistics,
+      export_paddle_angles: exportPaddleAngles,
+      paddle_angle_reference: paddleAngleReference,
+    }),
   });
   return parseResponse<OverlayExport>(response);
 }

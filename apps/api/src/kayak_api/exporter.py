@@ -37,6 +37,13 @@ def render_overlay_video(
     frame_rate: float,
     pose_payload: dict[str, Any],
     metric_payload: dict[str, Any] | None,
+    metric_strip_position: str = "BOTTOM",
+    *,
+    portrait_center_gap_ratio: float = 0.24,
+    include_final_statistics: bool = True,
+    segmentation_payload: dict[str, Any] | None = None,
+    paddle_angle_reference: str = "BOAT",
+    paddle_angle_label_position: str | None = None,
 ) -> None:
     silent_path = output_path.with_name(f"{output_path.stem}.silent.mp4")
     muxing_path = output_path.with_name(f"{output_path.stem}.muxing.mp4")
@@ -103,9 +110,11 @@ def render_overlay_video(
 
     pose_frames = _frames(pose_payload)
     metric_frames = _frames(metric_payload or {})
+    segmentation_frames = _segmentation_frame_groups(segmentation_payload or {})
     summary = (metric_payload or {}).get("summary", {})
     pose_cursor = 0
     metric_cursor = 0
+    segmentation_cursor = 0
     frame_size = width * height * 3
     frame_index = 0
     closing_frame_count = max(1, round(frame_rate * 2))
@@ -124,6 +133,11 @@ def render_overlay_video(
             metric_cursor, metric_frame = _nearest_frame(
                 metric_frames,
                 metric_cursor,
+                timestamp_ms,
+            )
+            segmentation_cursor, segmentation_frame = _nearest_frame(
+                segmentation_frames,
+                segmentation_cursor,
                 timestamp_ms,
             )
             array = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3))
@@ -148,6 +162,18 @@ def render_overlay_video(
                     profile,
                     width,
                     height,
+                    metric_strip_position,
+                    portrait_center_gap_ratio,
+                )
+            if segmentation_frame and paddle_angle_label_position:
+                _draw_paddle_angle_annotations(
+                    draw,
+                    segmentation_frame,
+                    paddle_angle_reference,
+                    paddle_angle_label_position,
+                    width,
+                    height,
+                    portrait_center_gap_ratio,
                 )
             pending_images.append(image)
             if len(pending_images) > closing_frame_count:
@@ -158,7 +184,7 @@ def render_overlay_video(
             frame_index += 1
         while pending_images:
             completed_image = pending_images.popleft()
-            if metric_payload and isinstance(summary, dict):
+            if include_final_statistics and metric_payload and isinstance(summary, dict):
                 _draw_final_statistics(
                     ImageDraw.Draw(completed_image, "RGBA"),
                     summary,
@@ -277,6 +303,8 @@ def _draw_metric_strip(
     profile: str,
     width: int,
     height: int,
+    position: str = "BOTTOM",
+    portrait_center_gap_ratio: float = 0.24,
 ) -> None:
     padding = max(8, round(width * 0.009))
     metrics = (frame or {}).get("metrics", {})
@@ -378,7 +406,13 @@ def _draw_metric_strip(
         )
     item_height = max(43, round(height * 0.075))
     x = (width - total_width) / 2
-    y = height - item_height - max(18, round(height * 0.06))
+    y = _metric_strip_y(
+        width,
+        height,
+        item_height,
+        position,
+        portrait_center_gap_ratio,
+    )
     for chinese_label, label, text, color, item_width in rendered_items:
         chinese_box = draw.textbbox((0, 0), chinese_label, font=chinese_font)
         label_box = draw.textbbox((0, 0), label, font=label_font)
@@ -411,6 +445,153 @@ def _draw_metric_strip(
             stroke_fill=(0, 14, 12, 235),
         )
         x += item_width + gap
+
+
+def _metric_strip_y(
+    width: int,
+    height: int,
+    item_height: int,
+    position: str,
+    portrait_center_gap_ratio: float = 0.24,
+) -> int:
+    if height > width:
+        gap_ratio = min(0.36, max(0.18, portrait_center_gap_ratio))
+        gap = max(48, round(height * gap_ratio))
+        center_y = height / 2
+        if position.upper() == "TOP":
+            return max(0, round(center_y - item_height - gap))
+        return min(height - item_height, round(center_y + gap))
+    margin = max(18, round(height * 0.06))
+    if position.upper() == "TOP":
+        return margin
+    return height - item_height - margin
+
+
+def _draw_paddle_angle_annotations(
+    draw: ImageDraw.ImageDraw,
+    frame: dict[str, Any],
+    reference: str,
+    label_position: str,
+    width: int,
+    height: int,
+    portrait_center_gap_ratio: float = 0.24,
+) -> None:
+    angles = frame.get("angles", [])
+    if not isinstance(angles, list):
+        return
+    reference_name = reference.upper()
+    line_width = max(2, round(min(width, height) / 260))
+    valid_items: list[tuple[dict[str, Any], tuple[float, float, float, float], float]] = []
+    for item in angles:
+        if not isinstance(item, dict):
+            continue
+        paddle_line = _valid_line(item.get("paddle_centerline_xyxy"))
+        if not paddle_line:
+            continue
+        value = _angle_value_for_reference(item, reference_name)
+        if value is None:
+            continue
+        valid_items.append((item, paddle_line, value))
+    labels: list[str] = []
+    show_index = len(valid_items) > 1
+    for index, (item, paddle_line, value) in enumerate(valid_items, start=1):
+        boat_line = _valid_line(item.get("boat_centerline_xyxy"))
+        if reference_name == "BOAT" and boat_line:
+            draw.line(
+                tuple(boat_line),
+                fill=(96, 190, 255, 225),
+                width=max(3, line_width + 1),
+            )
+        draw.line(tuple(paddle_line), fill=(255, 190, 74, 235), width=line_width)
+        center = _line_center(paddle_line)
+        labels.append(f"{index}: {value:.1f}°" if show_index else f"{value:.1f}°")
+        _draw_export_badge(
+            draw,
+            (center[0], center[1] - max(16, round(height * 0.03))),
+            labels[-1],
+            width,
+            height,
+        )
+    if labels:
+        cadence = _cadence_for_reference(frame, reference_name)
+        _draw_paddle_angle_strip(
+            draw,
+            labels,
+            reference_name,
+            cadence,
+            label_position,
+            width,
+            height,
+            portrait_center_gap_ratio,
+        )
+
+
+def _draw_paddle_angle_strip(
+    draw: ImageDraw.ImageDraw,
+    labels: list[str],
+    reference: str,
+    cadence: dict[str, float | None],
+    position: str,
+    width: int,
+    height: int,
+    portrait_center_gap_ratio: float = 0.24,
+) -> None:
+    value_font = _load_font(max(12, round(height / 58)), bold=True)
+    label_font = _load_font(max(8, round(height / 88)), bold=True)
+    chinese_font = _load_cjk_font(max(9, round(height / 82)), bold=True)
+    chinese_title, english_title = _paddle_reference_labels(reference)
+    chinese_line = f"{chinese_title}    瞬时桨频    平均桨频"
+    english_line = f"{english_title}    INST SPM    AVG SPM"
+    value_line = (
+        f"{'   '.join(labels)}    "
+        f"{_format_spm(cadence.get('instant_spm'))}    "
+        f"{_format_spm(cadence.get('average_spm'))}"
+    )
+    chinese_box = draw.textbbox((0, 0), chinese_line, font=chinese_font)
+    english_box = draw.textbbox((0, 0), english_line, font=label_font)
+    value_box = draw.textbbox((0, 0), value_line, font=value_font)
+    padding_y = max(5, round(height * 0.008))
+    panel_height = (
+        chinese_box[3]
+        - chinese_box[1]
+        + english_box[3]
+        - english_box[1]
+        + value_box[3]
+        - value_box[1]
+        + padding_y * 4
+    )
+    y = _metric_strip_y(
+        width,
+        height,
+        panel_height,
+        position,
+        portrait_center_gap_ratio,
+    )
+    _draw_centered_text(
+        draw,
+        chinese_line,
+        chinese_font,
+        width / 2,
+        y + padding_y,
+        (255, 211, 128, 255),
+    )
+    english_y = y + padding_y * 2 + chinese_box[3] - chinese_box[1]
+    _draw_centered_text(
+        draw,
+        english_line,
+        label_font,
+        width / 2,
+        english_y,
+        (255, 211, 128, 255),
+    )
+    _draw_centered_text(
+        draw,
+        value_line,
+        value_font,
+        width / 2,
+        english_y + padding_y + english_box[3] - english_box[1],
+        (255, 238, 202, 255),
+    )
 
 
 def _draw_final_statistics(
@@ -870,6 +1051,158 @@ def _format_value(
     numeric = float(value)
     sign = "+" if signed and numeric > 0 else ""
     return f"{sign}{numeric:.{digits}f}{suffix}"
+
+
+def _format_spm(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f}"
+
+
+def _segmentation_frame_groups(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    frames = _frames(payload)
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for frame in frames:
+        try:
+            timestamp_ms = int(frame.get("timestamp_ms", -1))
+        except (TypeError, ValueError):
+            continue
+        if timestamp_ms < 0:
+            continue
+        groups.setdefault(timestamp_ms, []).append(frame)
+    cadence_by_reference = {
+        reference: _estimate_spm_by_timestamp(frames, reference)
+        for reference in ("BOAT", "HORIZONTAL", "VERTICAL")
+    }
+    return [
+        {
+            "timestamp_ms": timestamp_ms,
+            "angles": angles,
+            "cadence": {
+                reference: cadence.get(timestamp_ms, {})
+                for reference, cadence in cadence_by_reference.items()
+            },
+        }
+        for timestamp_ms, angles in sorted(groups.items())
+    ]
+
+
+def _estimate_spm_by_timestamp(
+    frames: list[dict[str, Any]],
+    reference: str,
+) -> dict[int, dict[str, float | None]]:
+    values_by_timestamp: dict[int, list[float]] = {}
+    for frame in frames:
+        try:
+            timestamp_ms = int(frame.get("timestamp_ms", -1))
+        except (TypeError, ValueError):
+            continue
+        value = _angle_value_for_reference(frame, reference)
+        if timestamp_ms >= 0 and value is not None:
+            values_by_timestamp.setdefault(timestamp_ms, []).append(value)
+    series = [
+        (timestamp_ms, sum(values) / len(values))
+        for timestamp_ms, values in sorted(values_by_timestamp.items())
+        if values
+    ]
+    if len(series) < 5:
+        return {
+            timestamp_ms: {"instant_spm": None, "average_spm": None}
+            for timestamp_ms in values_by_timestamp
+        }
+
+    smoothed = _smooth_angle_series(series)
+    peaks: list[int] = []
+    for index in range(1, len(smoothed) - 1):
+        previous_value = smoothed[index - 1][1]
+        timestamp_ms, value = smoothed[index]
+        next_value = smoothed[index + 1][1]
+        if value < previous_value or value < next_value:
+            continue
+        local_floor = min(previous_value, next_value)
+        if value - local_floor < 2.0:
+            continue
+        if peaks and timestamp_ms - peaks[-1] < 300:
+            if value > dict(smoothed).get(peaks[-1], value):
+                peaks[-1] = timestamp_ms
+            continue
+        peaks.append(timestamp_ms)
+
+    cadence: dict[int, dict[str, float | None]] = {}
+    intervals: list[int] = []
+    peak_index = 0
+    for timestamp_ms, _ in series:
+        while peak_index + 1 < len(peaks) and peaks[peak_index + 1] <= timestamp_ms:
+            interval = peaks[peak_index + 1] - peaks[peak_index]
+            if 300 <= interval <= 3000:
+                intervals.append(interval)
+            peak_index += 1
+        instant = 60000 / intervals[-1] if intervals else None
+        average = 60000 / (sum(intervals) / len(intervals)) if intervals else None
+        cadence[timestamp_ms] = {"instant_spm": instant, "average_spm": average}
+    return cadence
+
+
+def _smooth_angle_series(series: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    smoothed: list[tuple[int, float]] = []
+    for index, (timestamp_ms, _) in enumerate(series):
+        window = series[max(0, index - 1) : min(len(series), index + 2)]
+        smoothed.append(
+            (timestamp_ms, sum(value for _, value in window) / len(window))
+        )
+    return smoothed
+
+
+def _cadence_for_reference(
+    frame: dict[str, Any],
+    reference: str,
+) -> dict[str, float | None]:
+    cadence = frame.get("cadence", {})
+    if not isinstance(cadence, dict):
+        return {"instant_spm": None, "average_spm": None}
+    reference_cadence = cadence.get(reference, {})
+    if not isinstance(reference_cadence, dict):
+        return {"instant_spm": None, "average_spm": None}
+    return {
+        "instant_spm": _finite_float(reference_cadence.get("instant_spm")),
+        "average_spm": _finite_float(reference_cadence.get("average_spm")),
+    }
+
+
+def _finite_float(value: object) -> float | None:
+    if not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _paddle_reference_labels(reference: str) -> tuple[str, str]:
+    return ("桨角度", "PADDLE ANGLE")
+
+
+def _angle_value_for_reference(item: dict[str, Any], reference: str) -> float | None:
+    key = {
+        "BOAT": "paddle_to_boat_degrees",
+        "HORIZONTAL": "paddle_to_horizontal_degrees",
+        "VERTICAL": "paddle_to_vertical_degrees",
+    }.get(reference)
+    if not key:
+        return None
+    value = item.get(key)
+    if not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _valid_line(value: object) -> tuple[float, float, float, float] | None:
+    if not isinstance(value, list | tuple) or len(value) != 4:
+        return None
+    try:
+        line = tuple(float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+    return line if all(math.isfinite(item) for item in line) else None
+
+
+def _line_center(line: tuple[float, float, float, float]) -> tuple[float, float]:
+    return (line[0] + line[2]) / 2, (line[1] + line[3]) / 2
 
 
 def _frames(payload: dict[str, Any]) -> list[dict[str, Any]]:

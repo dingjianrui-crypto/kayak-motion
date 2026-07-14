@@ -22,7 +22,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
@@ -235,6 +236,69 @@ h2 {
   padding-left: 18px;
 }
 
+.segmentation-panel {
+  background: #081915;
+  border: 1px solid #203d38;
+  border-radius: 12px;
+  margin-top: 22px;
+  padding: 14px;
+}
+
+.toggle-row {
+  align-items: center;
+  color: #bdd2cd;
+  display: flex;
+  gap: 12px;
+}
+
+.toggle-row input {
+  accent-color: #4be2be;
+  height: 18px;
+  width: 18px;
+}
+
+.toggle-row strong,
+.toggle-row small,
+.segmentation-fields label > small {
+  display: block;
+}
+
+.toggle-row small,
+.segmentation-fields label > small {
+  color: #79958f;
+  font-size: 11px;
+  margin-top: 3px;
+}
+
+.segmentation-fields {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.segmentation-fields input,
+.segmentation-fields select {
+  background: #0b201c;
+  border: 1px solid #2c514a;
+  border-radius: 10px;
+  color: #eef7f5;
+  min-height: 41px;
+  padding: 9px 11px;
+  width: 100%;
+}
+
+.segmentation-fields input:disabled,
+.segmentation-fields select:disabled {
+  color: #59736e;
+  opacity: 0.65;
+}
+
+.segmentation-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr 1fr;
+}
+
 .drop-zone {
   align-items: center;
   background:
@@ -438,6 +502,88 @@ h2 {
   white-space: nowrap;
 }
 
+.export-settings {
+  align-items: end;
+  border-bottom: 1px solid #203a35;
+  border-top: 1px solid #203a35;
+  display: flex;
+  gap: 18px;
+  justify-content: space-between;
+  margin: 0 0 18px;
+  padding: 14px 0;
+}
+
+.paired-export-position {
+  min-width: 130px;
+  text-align: right;
+}
+
+.paired-export-position strong {
+  color: #dbeae7;
+  display: block;
+  font: 700 14px "Manrope", sans-serif;
+  margin-top: 8px;
+}
+
+.portrait-distance-control {
+  min-width: 170px;
+}
+
+.portrait-distance-control input {
+  accent-color: #4be2be;
+  display: block;
+  margin-top: 7px;
+  width: 100%;
+}
+
+.portrait-distance-control strong {
+  color: #dbeae7;
+  display: block;
+  font: 700 12px "Manrope", sans-serif;
+  margin-top: 3px;
+}
+
+.angle-export-settings {
+  align-items: end;
+  display: flex;
+  gap: 14px;
+}
+
+.angle-export-toggle {
+  align-items: center;
+  color: #bdd2cd;
+  display: flex;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.angle-export-toggle input {
+  accent-color: #4be2be;
+}
+
+.angle-export-row {
+  align-items: end;
+  display: flex;
+  gap: 14px;
+}
+
+.angle-export-row select {
+  background: #0b201c;
+  border: 1px solid #2c514a;
+  border-radius: 10px;
+  color: #eef7f5;
+  min-height: 38px;
+  padding: 8px 10px;
+}
+
+.angle-export-row select:disabled,
+.angle-export-toggle input:disabled + span {
+  color: #617a75;
+  opacity: 0.7;
+}
+
 .status-chip.accepted {
   border-color: #2a6d5f;
   color: #67e6c5;
@@ -496,7 +642,6 @@ h2 {
 
 .front-metric-strip {
   align-items: stretch;
-  bottom: 46px;
   display: flex;
   gap: 5px;
   justify-content: center;
@@ -504,6 +649,14 @@ h2 {
   position: absolute;
   right: 12px;
   z-index: 2;
+}
+
+.front-metric-strip.bottom {
+  bottom: 46px;
+}
+
+.front-metric-strip.top {
+  top: 46px;
 }
 
 .overlay-metric {
@@ -636,6 +789,19 @@ h2 {
   gap: 10px;
 }
 
+.end-statistics-toggle {
+  align-items: center;
+  color: #9ab5af;
+  display: flex;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.end-statistics-toggle input {
+  accent-color: #4be2be;
+}
+
 .export-progress {
   color: #66d9bd;
   min-width: 28px;
@@ -652,6 +818,19 @@ h2 {
 .overlay-controls button.enabled {
   border-color: #398776;
   color: #60e8c7;
+}
+
+.export-list {
+  border-top: 1px solid #203a35;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.export-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .video-note {
@@ -682,6 +861,32 @@ h2 {
 
 .pose-grid {
   border-top: 0;
+}
+
+.segmentation-summary {
+  border-top: 1px solid #203a35;
+  padding-top: 18px;
+}
+
+.segmentation-summary > div:first-child strong,
+.segmentation-summary > div:first-child small {
+  display: block;
+}
+
+.segmentation-summary > div:first-child strong {
+  color: #dbeae7;
+  font: 700 16px "Manrope", sans-serif;
+}
+
+.segmentation-summary > div:first-child small {
+  color: #78938d;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.segmentation-grid-summary {
+  border-bottom: 0;
+  margin-top: 14px;
 }
 
 .metadata-grid div {
@@ -793,7 +998,30 @@ h2 {
     grid-template-columns: 1fr;
   }
 
+  .segmentation-grid {
+    grid-template-columns: 1fr;
+  }
+
   .video-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .export-settings {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .paired-export-position {
+    text-align: left;
+  }
+
+  .portrait-distance-control {
+    min-width: 0;
+  }
+
+  .angle-export-settings,
+  .angle-export-row {
     align-items: stretch;
     flex-direction: column;
   }

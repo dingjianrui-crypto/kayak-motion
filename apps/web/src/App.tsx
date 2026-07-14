@@ -7,6 +7,7 @@ import {
   getMetrics,
   getOverlayExport,
   getPose,
+  getSegmentation,
   uploadVideo,
 } from "./api";
 import type {
@@ -14,10 +15,15 @@ import type {
   AnalysisStatus,
   MetricFrame,
   MetricResult,
+  MetricStripPosition,
   MetricValue,
   OverlayExport,
+  PaddleAngleReference,
   PoseFrame,
   PoseResult,
+  SegmentationDetectionMode,
+  SegmentationRequest,
+  SegmentationResult,
   ViewType,
 } from "./types";
 
@@ -30,12 +36,56 @@ const TERMINAL_STATUSES = new Set<AnalysisStatus>([
 
 type AppStep = "SELECT" | "UPLOADING" | "PROCESSING" | "RESULT";
 
+const SEGMENTATION_PRESETS: Record<
+  Exclude<SegmentationDetectionMode, "CUSTOM">,
+  Pick<
+    SegmentationRequest,
+    | "score_threshold"
+    | "redetect_interval_frames"
+    | "max_detections_per_frame"
+    | "dedupe_iou_threshold"
+  >
+> = {
+  RECALL_FIRST: {
+    score_threshold: 0.3,
+    redetect_interval_frames: 1,
+    max_detections_per_frame: 13,
+    dedupe_iou_threshold: 0.6,
+  },
+  BALANCED: {
+    score_threshold: 0.35,
+    redetect_interval_frames: 10,
+    max_detections_per_frame: 13,
+    dedupe_iou_threshold: 0.6,
+  },
+  FAST_TRACKING: {
+    score_threshold: 0.5,
+    redetect_interval_frames: 0,
+    max_detections_per_frame: 13,
+    dedupe_iou_threshold: 0.6,
+  },
+};
+
+const DEFAULT_SEGMENTATION: SegmentationRequest = {
+  enabled: false,
+  text_prompt: "paddle, boat",
+  detection_mode: "RECALL_FIRST",
+  working_max_dimension: 1280,
+  ...SEGMENTATION_PRESETS.RECALL_FIRST,
+};
+
 function App() {
   const [file, setFile] = useState<File | null>(null);
   const [view, setView] = useState<ViewType>("SIDE");
+  const [metricStripPosition, setMetricStripPosition] =
+    useState<MetricStripPosition>("BOTTOM");
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [poseResult, setPoseResult] = useState<PoseResult | null>(null);
   const [metricResult, setMetricResult] = useState<MetricResult | null>(null);
+  const [segmentationResult, setSegmentationResult] =
+    useState<SegmentationResult | null>(null);
+  const [segmentation, setSegmentation] =
+    useState<SegmentationRequest>(DEFAULT_SEGMENTATION);
   const [analysisId, setAnalysisId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [step, setStep] = useState<AppStep>("SELECT");
@@ -66,6 +116,11 @@ function App() {
               .then(setMetricResult)
               .catch((metricError) => setError(asMessage(metricError)));
           }
+          if (next.capabilities.includes("PADDLE_BOAT_ANGLES")) {
+            void getSegmentation(next.id)
+              .then(setSegmentationResult)
+              .catch((segmentationError) => setError(asMessage(segmentationError)));
+          }
         }
       } catch (pollError) {
         if (active) setError(asMessage(pollError));
@@ -91,7 +146,7 @@ function App() {
     setStep("UPLOADING");
     setUploadProgress(0);
     try {
-      const created = await createAnalysis(file, view);
+      const created = await createAnalysis(file, view, segmentation);
       setAnalysisId(created.analysis_id);
       await uploadVideo(file, created.upload_plan, setUploadProgress);
       const queued = await completeUpload(created.analysis_id);
@@ -108,6 +163,8 @@ function App() {
     setAnalysis(null);
     setPoseResult(null);
     setMetricResult(null);
+    setSegmentationResult(null);
+    setSegmentation(DEFAULT_SEGMENTATION);
     setAnalysisId(null);
     setUploadProgress(0);
     setError(null);
@@ -155,7 +212,9 @@ function App() {
           file={file}
           fileInput={fileInput}
           view={view}
+          segmentation={segmentation}
           setFile={setFile}
+          setSegmentation={setSegmentation}
           setView={setView}
           startAnalysis={() => void startAnalysis()}
         />
@@ -183,8 +242,11 @@ function App() {
         <ResultPanel
           analysis={analysis}
           metricResult={metricResult}
+          metricStripPosition={metricStripPosition}
+          setMetricStripPosition={setMetricStripPosition}
           poseResult={poseResult}
           previewUrl={previewUrl}
+          segmentationResult={segmentationResult}
           onReset={reset}
         />
       )}
@@ -196,7 +258,9 @@ interface UploadPanelProps {
   file: File | null;
   fileInput: React.RefObject<HTMLInputElement | null>;
   view: ViewType;
+  segmentation: SegmentationRequest;
   setFile: (file: File | null) => void;
+  setSegmentation: (segmentation: SegmentationRequest) => void;
   setView: (view: ViewType) => void;
   startAnalysis: () => void;
 }
@@ -205,10 +269,27 @@ function UploadPanel({
   file,
   fileInput,
   view,
+  segmentation,
   setFile,
+  setSegmentation,
   setView,
   startAnalysis,
 }: UploadPanelProps) {
+  const updateSegmentation = (patch: Partial<SegmentationRequest>) => {
+    setSegmentation({ ...segmentation, ...patch });
+  };
+  const selectMode = (mode: SegmentationDetectionMode) => {
+    if (mode === "CUSTOM") {
+      updateSegmentation({ detection_mode: mode });
+      return;
+    }
+    setSegmentation({
+      ...segmentation,
+      detection_mode: mode,
+      ...SEGMENTATION_PRESETS[mode],
+    });
+  };
+
   return (
     <section className="card upload-layout">
       <div className="upload-copy">
@@ -233,6 +314,110 @@ function UploadPanel({
                 {option === "SIDE" ? "Side view" : "Front view"}
               </button>
             ))}
+          </div>
+        </div>
+
+        <div className="segmentation-panel">
+          <label className="toggle-row">
+            <input
+              checked={segmentation.enabled}
+              onChange={(event) =>
+                updateSegmentation({ enabled: event.currentTarget.checked })
+              }
+              type="checkbox"
+            />
+            <span>
+              <strong>Object segmentation</strong>
+              <small>Detect paddle and boat centerlines, then calculate angles.</small>
+            </span>
+          </label>
+
+          <div className="segmentation-fields">
+            <label>
+              <span className="field-label">Text prompt</span>
+              <input
+                disabled={!segmentation.enabled}
+                maxLength={240}
+                onChange={(event) =>
+                  updateSegmentation({ text_prompt: event.currentTarget.value })
+                }
+                value={segmentation.text_prompt}
+              />
+              <small>Separate up to three prompts with commas.</small>
+            </label>
+
+            <label>
+              <span className="field-label">Detection mode</span>
+              <select
+                disabled={!segmentation.enabled}
+                onChange={(event) =>
+                  selectMode(event.currentTarget.value as SegmentationDetectionMode)
+                }
+                value={segmentation.detection_mode}
+              >
+                <option value="RECALL_FIRST">Recall first</option>
+                <option value="BALANCED">Balanced</option>
+                <option value="FAST_TRACKING">Fast tracking</option>
+                <option value="CUSTOM">Custom</option>
+              </select>
+            </label>
+
+            <div className="segmentation-grid">
+              <NumberField
+                disabled={!segmentation.enabled}
+                label="Detect interval"
+                min={0}
+                step={1}
+                value={segmentation.redetect_interval_frames}
+                onChange={(value) =>
+                  updateSegmentation({
+                    detection_mode: "CUSTOM",
+                    redetect_interval_frames: Math.max(0, Math.round(value)),
+                  })
+                }
+              />
+              <NumberField
+                disabled={!segmentation.enabled}
+                label="Max detections"
+                min={1}
+                step={1}
+                value={segmentation.max_detections_per_frame}
+                onChange={(value) =>
+                  updateSegmentation({
+                    detection_mode: "CUSTOM",
+                    max_detections_per_frame: Math.max(1, Math.round(value)),
+                  })
+                }
+              />
+              <NumberField
+                disabled={!segmentation.enabled}
+                label="Score threshold"
+                max={1}
+                min={0}
+                step={0.05}
+                value={segmentation.score_threshold}
+                onChange={(value) =>
+                  updateSegmentation({
+                    detection_mode: "CUSTOM",
+                    score_threshold: clampNumber(value, 0, 1),
+                  })
+                }
+              />
+              <NumberField
+                disabled={!segmentation.enabled}
+                label="Dedupe IoU"
+                max={1}
+                min={0}
+                step={0.05}
+                value={segmentation.dedupe_iou_threshold}
+                onChange={(value) =>
+                  updateSegmentation({
+                    detection_mode: "CUSTOM",
+                    dedupe_iou_threshold: clampNumber(value, 0, 1),
+                  })
+                }
+              />
+            </div>
           </div>
         </div>
 
@@ -278,6 +463,132 @@ function UploadPanel({
   );
 }
 
+function NumberField({
+  disabled,
+  label,
+  max,
+  min,
+  step,
+  value,
+  onChange,
+}: {
+  disabled: boolean;
+  label: string;
+  max?: number;
+  min: number;
+  step: number;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label>
+      <span className="field-label">{label}</span>
+      <input
+        disabled={disabled}
+        max={max}
+        min={min}
+        onChange={(event) => onChange(Number(event.currentTarget.value))}
+        step={step}
+        type="number"
+        value={value}
+      />
+    </label>
+  );
+}
+
+function ExportSettings({
+  bodyPosition,
+  exportPaddleAngles,
+  hasPaddleAngles,
+  hasBoatReference,
+  paddleAnglePosition,
+  paddleAngleReference,
+  portraitCenterGapRatio,
+  setExportPaddleAngles,
+  setPaddleAngleReference,
+  setPortraitCenterGapRatio,
+  setBodyPosition,
+}: {
+  bodyPosition: MetricStripPosition;
+  exportPaddleAngles: boolean;
+  hasPaddleAngles: boolean;
+  hasBoatReference: boolean;
+  paddleAnglePosition: MetricStripPosition;
+  paddleAngleReference: PaddleAngleReference;
+  portraitCenterGapRatio: number;
+  setExportPaddleAngles: (enabled: boolean) => void;
+  setPaddleAngleReference: (reference: PaddleAngleReference) => void;
+  setPortraitCenterGapRatio: (ratio: number) => void;
+  setBodyPosition: (position: MetricStripPosition) => void;
+}) {
+  return (
+    <div className="export-settings">
+      <div>
+        <span className="field-label">Export body metrics</span>
+        <div className="segmented">
+          {(["TOP", "BOTTOM"] as const).map((option) => (
+            <button
+              className={bodyPosition === option ? "selected" : ""}
+              key={option}
+              onClick={() => setBodyPosition(option)}
+              type="button"
+            >
+              {formatStripPosition(option)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label className="portrait-distance-control">
+        <span className="field-label">Portrait distance</span>
+        <input
+          max={0.36}
+          min={0.18}
+          onChange={(event) =>
+            setPortraitCenterGapRatio(Number(event.currentTarget.value))
+          }
+          step={0.01}
+          type="range"
+          value={portraitCenterGapRatio}
+        />
+        <strong>{Math.round(portraitCenterGapRatio * 100)}%</strong>
+      </label>
+      <div className="angle-export-settings">
+        <label className="angle-export-toggle">
+          <input
+            checked={exportPaddleAngles}
+            disabled={!hasPaddleAngles}
+            onChange={(event) => setExportPaddleAngles(event.currentTarget.checked)}
+            type="checkbox"
+          />
+          <span>Export paddle angles</span>
+        </label>
+        <div className="angle-export-row">
+          <label>
+            <span className="field-label">Reference</span>
+            <select
+              disabled={!hasPaddleAngles || !exportPaddleAngles}
+              onChange={(event) =>
+                setPaddleAngleReference(event.currentTarget.value as PaddleAngleReference)
+              }
+              value={paddleAngleReference}
+            >
+              {hasBoatReference && <option value="BOAT">Boat</option>}
+              <option value="HORIZONTAL">Horizontal axis</option>
+              <option value="VERTICAL">Vertical axis</option>
+            </select>
+          </label>
+          <div className="paired-export-position">
+            <span className="field-label">Angle labels</span>
+            <strong>
+              {exportPaddleAngles ? formatStripPosition(paddleAnglePosition) : "-"}
+            </strong>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ProgressPanel({
   eyebrow,
   title,
@@ -306,33 +617,72 @@ function ProgressPanel({
 function ResultPanel({
   analysis,
   metricResult,
+  metricStripPosition,
+  setMetricStripPosition,
   poseResult,
   previewUrl,
+  segmentationResult,
   onReset,
 }: {
   analysis: Analysis;
   metricResult: MetricResult | null;
+  metricStripPosition: MetricStripPosition;
+  setMetricStripPosition: (position: MetricStripPosition) => void;
   poseResult: PoseResult | null;
   previewUrl: string | null;
+  segmentationResult: SegmentationResult | null;
   onReset: () => void;
 }) {
   const accepted = analysis.status === "COMPLETED";
-  const [overlayExport, setOverlayExport] = useState<OverlayExport | null>(null);
+  const [overlayExports, setOverlayExports] = useState<OverlayExport[]>([]);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportPaddleAngles, setExportPaddleAngles] = useState(false);
+  const [includeFinalStatistics, setIncludeFinalStatistics] = useState(true);
+  const [portraitCenterGapRatio, setPortraitCenterGapRatio] = useState(0.24);
+  const [paddleAngleReference, setPaddleAngleReference] =
+    useState<PaddleAngleReference>("BOAT");
+  const paddleAnglePosition = oppositeMetricStripPosition(metricStripPosition);
+  const hasPaddleAngles = analysis.capabilities.includes("PADDLE_BOAT_ANGLES");
+  const segmentationSummary = segmentationResult?.summary ?? analysis.segmentation_summary;
+  const hasBoatReference = Boolean(
+    segmentationSummary &&
+      segmentationSummary.prompts.length > 1 &&
+      segmentationSummary.mean_paddle_to_boat_degrees !== null,
+  );
+  const effectivePaddleAngleReference: PaddleAngleReference =
+    hasBoatReference || paddleAngleReference !== "BOAT"
+      ? paddleAngleReference
+      : "HORIZONTAL";
 
   useEffect(() => {
-    if (
-      !overlayExport ||
-      overlayExport.status === "COMPLETED" ||
-      overlayExport.status === "FAILED"
-    ) {
+    if (!hasPaddleAngles) {
+      setExportPaddleAngles(false);
+      return;
+    }
+    if (!hasBoatReference && paddleAngleReference === "BOAT") {
+      setPaddleAngleReference("HORIZONTAL");
+    }
+  }, [hasBoatReference, hasPaddleAngles, paddleAngleReference]);
+
+  useEffect(() => {
+    const activeExports = overlayExports.filter(
+      (item) => item.status !== "COMPLETED" && item.status !== "FAILED",
+    );
+    if (!activeExports.length) {
       return;
     }
     let active = true;
     const timer = window.setInterval(() => {
-      void getOverlayExport(analysis.id, overlayExport.id)
-        .then((next) => {
-          if (active) setOverlayExport(next);
+      void Promise.all(
+        activeExports.map((item) => getOverlayExport(analysis.id, item.id)),
+      )
+        .then((nextExports) => {
+          if (!active) return;
+          setOverlayExports((current) =>
+            current.map(
+              (item) => nextExports.find((next) => next.id === item.id) ?? item,
+            ),
+          );
         })
         .catch((error) => {
           if (active) setExportError(asMessage(error));
@@ -342,12 +692,21 @@ function ResultPanel({
       active = false;
       window.clearInterval(timer);
     };
-  }, [analysis.id, overlayExport]);
+  }, [analysis.id, overlayExports]);
 
   const startExport = async () => {
     setExportError(null);
     try {
-      setOverlayExport(await createOverlayExport(analysis.id));
+      const created = await createOverlayExport(
+        analysis.id,
+        metricStripPosition,
+        exportPaddleAngles ? paddleAnglePosition : null,
+        portraitCenterGapRatio,
+        includeFinalStatistics,
+        exportPaddleAngles,
+        effectivePaddleAngleReference,
+      );
+      setOverlayExports((current) => [created, ...current]);
     } catch (error) {
       setExportError(asMessage(error));
     }
@@ -365,14 +724,31 @@ function ResultPanel({
             {analysis.validation_outcome?.replaceAll("_", " ") ?? analysis.status}
           </span>
         </div>
+        <ExportSettings
+          bodyPosition={metricStripPosition}
+          exportPaddleAngles={exportPaddleAngles}
+          hasPaddleAngles={hasPaddleAngles}
+          hasBoatReference={hasBoatReference}
+          paddleAnglePosition={paddleAnglePosition}
+          paddleAngleReference={effectivePaddleAngleReference}
+          portraitCenterGapRatio={portraitCenterGapRatio}
+          setExportPaddleAngles={setExportPaddleAngles}
+          setPaddleAngleReference={setPaddleAngleReference}
+          setPortraitCenterGapRatio={setPortraitCenterGapRatio}
+          setBodyPosition={setMetricStripPosition}
+        />
         {previewUrl && (
           <PoseVideo
             canExport={analysis.capabilities.includes("POSE_LANDMARKS")}
             declaredView={analysis.declared_view}
             metricSummary={analysis.metric_summary}
             metricResult={metricResult}
+            metricStripPosition={metricStripPosition}
+            includeFinalStatistics={includeFinalStatistics}
+            setIncludeFinalStatistics={setIncludeFinalStatistics}
             onExport={() => void startExport()}
-            overlayExport={overlayExport}
+            overlayExport={overlayExports[0] ?? null}
+            overlayExports={overlayExports}
             poseResult={poseResult}
             source={previewUrl}
           />
@@ -383,7 +759,7 @@ function ResultPanel({
           original resolution and re-encodes the MP4.
         </p>
         {exportError && <p className="inline-error">{exportError}</p>}
-        {overlayExport?.status === "FAILED" && (
+        {overlayExports.some((item) => item.status === "FAILED") && (
           <p className="inline-error">
             Export failed. You can retry without re-running the analysis.
           </p>
@@ -423,6 +799,12 @@ function ResultPanel({
               value={`MediaPipe ${analysis.pose_summary.model_version}`}
             />
           </dl>
+        )}
+
+        {segmentationSummary && (
+          <SegmentationSummaryPanel
+            summary={segmentationSummary}
+          />
         )}
 
         <div className="issue-list">
@@ -479,18 +861,26 @@ function PoseVideo({
   poseResult,
   metricResult,
   metricSummary,
+  metricStripPosition,
+  includeFinalStatistics,
+  setIncludeFinalStatistics,
   declaredView,
   canExport,
   overlayExport,
+  overlayExports,
   onExport,
 }: {
   source: string;
   poseResult: PoseResult | null;
   metricResult: MetricResult | null;
   metricSummary: Record<string, MetricValue> | null;
+  metricStripPosition: MetricStripPosition;
+  includeFinalStatistics: boolean;
+  setIncludeFinalStatistics: (enabled: boolean) => void;
   declaredView: ViewType;
   canExport: boolean;
   overlayExport: OverlayExport | null;
+  overlayExports: OverlayExport[];
   onExport: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -622,11 +1012,13 @@ function PoseVideo({
           declaredView === "FRONT" ? (
             <FrontMetricStrip
               current={currentMetrics}
+              position={metricStripPosition}
               summary={metricResult?.summary ?? metricSummary ?? {}}
             />
           ) : (
             <SideMetricStrip
               current={currentMetrics}
+              position={metricStripPosition}
               summary={metricResult?.summary ?? metricSummary ?? {}}
             />
           )
@@ -655,27 +1047,24 @@ function PoseVideo({
           <span>
             {poseResult ? `${poseResult.frames.length} tracked frames` : "Loading landmarks…"}
           </span>
-          {overlayExport?.status === "COMPLETED" && overlayExport.download_url ? (
-            <a
-              className="export-button ready compact"
-              href={overlayExport.download_url}
-              download
-            >
-              Export
-            </a>
-          ) : (
-            <button
-              className="export-button compact"
-              type="button"
-              disabled={
-                !canExport ||
-                (overlayExport !== null && overlayExport.status !== "FAILED")
+          <label className="end-statistics-toggle">
+            <input
+              checked={includeFinalStatistics}
+              onChange={(event) =>
+                setIncludeFinalStatistics(event.currentTarget.checked)
               }
-              onClick={onExport}
-            >
-              Export
-            </button>
-          )}
+              type="checkbox"
+            />
+            <span>End stats</span>
+          </label>
+          <button
+            className="export-button compact"
+            type="button"
+            disabled={!canExport || isExportActive(overlayExport)}
+            onClick={onExport}
+          >
+            Export
+          </button>
           {overlayExport &&
             overlayExport.status !== "COMPLETED" &&
             overlayExport.status !== "FAILED" && (
@@ -683,7 +1072,40 @@ function PoseVideo({
             )}
         </div>
       </div>
+      <ExportList exports={overlayExports} />
     </>
+  );
+}
+
+function ExportList({ exports }: { exports: OverlayExport[] }) {
+  const completed = exports.filter(
+    (item) => item.status === "COMPLETED" && item.download_url,
+  );
+  if (!completed.length) return null;
+  return (
+    <div className="export-list">
+      <span className="field-label">Exported videos</span>
+      <div>
+        {completed.map((item, index) => (
+          <a
+            className="export-button ready compact"
+            download
+            href={item.download_url ?? undefined}
+            key={item.id}
+          >
+            Export {completed.length - index}
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function isExportActive(exportJob: OverlayExport | null): boolean {
+  return Boolean(
+    exportJob &&
+      exportJob.status !== "COMPLETED" &&
+      exportJob.status !== "FAILED",
   );
 }
 
@@ -885,9 +1307,11 @@ function signedAngle(value: number): string {
 
 function SideMetricStrip({
   current,
+  position,
   summary,
 }: {
   current: MetricFrame | null;
+  position: MetricStripPosition;
   summary: Record<string, MetricValue>;
 }) {
   const rate = summary.APPROX_STROKE_RATE;
@@ -896,7 +1320,7 @@ function SideMetricStrip({
   const lean = current?.metrics.TORSO_LEAN;
   const confidence = current?.metrics.POSE_CONFIDENCE;
   return (
-    <div className="front-metric-strip">
+    <div className={`front-metric-strip ${position.toLowerCase()}`}>
       <OverlayMetric
         label="Approx. stroke"
         value={formatMetric(rate, "spm")}
@@ -928,9 +1352,11 @@ function SideMetricStrip({
 
 function FrontMetricStrip({
   current,
+  position,
   summary,
 }: {
   current: MetricFrame | null;
+  position: MetricStripPosition;
   summary: Record<string, MetricValue>;
 }) {
   const rate = summary.APPROX_STROKE_RATE;
@@ -939,7 +1365,7 @@ function FrontMetricStrip({
   const head = current?.metrics.HEAD_OFFSET;
   const confidence = current?.metrics.POSE_CONFIDENCE;
   return (
-    <div className="front-metric-strip">
+    <div className={`front-metric-strip ${position.toLowerCase()}`}>
       <OverlayMetric
         label="Approx. stroke"
         value={formatMetric(rate, "spm")}
@@ -1009,6 +1435,40 @@ function MetricStatistics({
           <span>{formatMetric(summary[`${key}_MAX`], suffix)}</span>
         </div>
       ))}
+    </section>
+  );
+}
+
+function SegmentationSummaryPanel({
+  summary,
+}: {
+  summary: NonNullable<Analysis["segmentation_summary"]>;
+}) {
+  return (
+    <section className="segmentation-summary">
+      <div>
+        <p className="eyebrow">Object angles</p>
+        <strong>{summary.angle_count} paddle samples</strong>
+        <small>{summary.prompts.join(", ") || "paddle, boat"}</small>
+      </div>
+      <dl className="metadata-grid segmentation-grid-summary">
+        <Metric
+          label="Paddle to boat"
+          value={formatDegrees(summary.mean_paddle_to_boat_degrees)}
+        />
+        <Metric
+          label="Paddle to horizontal"
+          value={formatDegrees(summary.mean_paddle_to_horizontal_degrees)}
+        />
+        <Metric
+          label="Paddle to vertical"
+          value={formatDegrees(summary.mean_paddle_to_vertical_degrees)}
+        />
+        <Metric
+          label="Boat to horizontal"
+          value={formatDegrees(summary.mean_boat_to_horizontal_degrees)}
+        />
+      </dl>
     </section>
   );
 }
@@ -1120,6 +1580,23 @@ function WorkflowLine({ complete }: { complete: boolean }) {
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDegrees(value: number | null): string {
+  return value === null ? "—" : `${value.toFixed(1)}°`;
+}
+
+function formatStripPosition(position: MetricStripPosition): string {
+  return position === "TOP" ? "Up side" : "Down side";
+}
+
+function oppositeMetricStripPosition(position: MetricStripPosition): MetricStripPosition {
+  return position === "TOP" ? "BOTTOM" : "TOP";
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
 }
 
 function humanize(code: string): string {

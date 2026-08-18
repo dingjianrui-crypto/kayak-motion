@@ -4,7 +4,11 @@
 
 The application helps sprint kayak athletes and coaches inspect technique from a video recorded on real water.
 
-The user uploads a front-view or side-view video. The system detects the athlete's body landmarks frame by frame, derives view-appropriate movement measurements, and presents the measurements through an annotated video and charts.
+The user uploads a front-view, side-view, or back-view video, or selects Auto so
+the system can infer the camera view from the detected skeleton. The system
+detects the athlete's body landmarks frame by frame, derives view-appropriate
+movement measurements, and presents the measurements through an annotated video
+and charts.
 
 Phase 1 is an observation and data-visualization tool. It does not judge technique or produce an overall quality score. The measurements collected in Phase 1 will be reviewed with coaches and used to determine which indicators are reliable and useful before scoring rules or machine-learning models are introduced.
 
@@ -21,7 +25,7 @@ The first release is a coach-assist analysis tool, not an automatic judge and no
 
 - Athlete paddling a real sprint kayak on water
 - One athlete visible in the video
-- Uploaded video recorded from either the front or the side
+- Uploaded video recorded from the front, side, or back
 
 ### Out of scope for Phase 1
 
@@ -40,7 +44,7 @@ The first release is a coach-assist analysis tool, not an automatic judge and no
 
 ## 3. User Flow
 
-1. The user selects the camera view: **front** or **side**.
+1. The user selects the camera view: **front**, **side**, **back**, or **auto**.
 2. The user uploads a video.
 3. The application validates the video and estimates whether it is suitable for analysis.
 4. If the video is unsuitable, the application explains why and asks for a new video.
@@ -77,6 +81,12 @@ Because the kayak is moving, athlete size and perspective can change during the 
 - Keep the athlete near the center of the frame during the useful portion of the recording.
 - Use the front view mainly for left/right symmetry and lateral movement.
 
+### Back-view guidance
+
+- Position the camera close to the kayak's direction of travel from behind.
+- Keep the athlete near the center of the frame during the useful portion of the recording.
+- Use the back view mainly for coronal-plane symmetry and lateral movement.
+
 ### Side-view guidance
 
 - Record the kayak as close to perpendicular to the camera as practical.
@@ -93,7 +103,7 @@ Validate:
 - readable duration, resolution, and frame rate;
 - one primary athlete is present;
 - required body landmarks are sufficiently visible;
-- the declared camera view is plausible;
+- the declared or inferred camera view is plausible;
 - enough consecutive usable frames are available; and
 - enough repeated motion is present for stroke-to-stroke comparison.
 
@@ -230,7 +240,8 @@ Exact confidence thresholds should be configurable and established through proto
 
 ## 8. Phase 1 Functional Requirements
 
-- Upload a front-view or side-view sprint kayak video.
+- Upload a front-view, side-view, or back-view sprint kayak video, with Auto
+  available when the user wants the app to infer the view.
 - Validate the input and provide actionable rejection reasons.
 - Process the video asynchronously and show processing status.
 - Detect and track the required 2D body landmarks.
@@ -278,7 +289,8 @@ The paddle module should have a separate interface so it can be developed and ev
 ### Phase 1 — Measurement prototype
 
 - Support sprint kayak on real water.
-- Support front and side views through separate measurement profiles.
+- Support front, side, and back views through separate measurement profiles, and
+  support Auto mode through conservative view inference.
 - Extract and visualize 2D pose and movement data.
 - Implement confidence, suppression, and video rejection.
 - Export raw and derived data.
@@ -331,7 +343,7 @@ Numerical accuracy, coverage, rejection-rate, and processing-time targets will b
 - Arms, wrists, and torso may be occluded by the athlete, kayak, spray, or paddle.
 - Water glare, background motion, and reflections may confuse pose detection.
 - A moving kayak causes changes in athlete scale and perspective.
-- Front and side views expose different information and cannot share every metric.
+- Front, side, and back views expose different information and cannot share every metric.
 - Body-only signals may not locate exact stroke phases.
 - Pose smoothing may remove real rapid movement or create misleading curves.
 - Different cameras, frame rates, zoom levels, and compression can reduce comparability.

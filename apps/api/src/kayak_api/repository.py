@@ -31,6 +31,10 @@ class AnalysisNotFoundError(KeyError):
     pass
 
 
+class AnalysisDeleteConflictError(RuntimeError):
+    pass
+
+
 class SQLiteAnalysisRepository:
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path
@@ -51,6 +55,9 @@ class SQLiteAnalysisRepository:
                     expected_size_bytes INTEGER NOT NULL,
                     actual_size_bytes INTEGER,
                     declared_view TEXT NOT NULL,
+                    inferred_view TEXT,
+                    effective_view TEXT,
+                    view_confidence REAL,
                     status TEXT NOT NULL,
                     progress_percent INTEGER NOT NULL,
                     status_message TEXT NOT NULL,
@@ -102,6 +109,9 @@ class SQLiteAnalysisRepository:
             self._ensure_column(connection, "analyses", "pose_object_key", "TEXT")
             self._ensure_column(connection, "analyses", "metric_summary_json", "TEXT")
             self._ensure_column(connection, "analyses", "metric_object_key", "TEXT")
+            self._ensure_column(connection, "analyses", "inferred_view", "TEXT")
+            self._ensure_column(connection, "analyses", "effective_view", "TEXT")
+            self._ensure_column(connection, "analyses", "view_confidence", "REAL")
             self._ensure_column(
                 connection,
                 "analyses",
@@ -163,6 +173,37 @@ class SQLiteAnalysisRepository:
             raise AnalysisNotFoundError(analysis_id)
         return self._to_response(row)
 
+    async def list_analyses(self, limit: int = 50, offset: int = 0) -> list[AnalysisResponse]:
+        rows = await self._run(self._list_rows_sync, limit, offset)
+        return [self._to_response(row) for row in rows]
+
+    async def delete_analysis(self, analysis_id: str) -> str:
+        active = {
+            AnalysisStatus.UPLOADING.value,
+            AnalysisStatus.QUEUED.value,
+            AnalysisStatus.VALIDATING.value,
+            AnalysisStatus.EXTRACTING_POSE.value,
+            AnalysisStatus.COMPUTING_METRICS.value,
+            AnalysisStatus.SEGMENTING_OBJECTS.value,
+            AnalysisStatus.GENERATING_ARTIFACTS.value,
+        }
+
+        def operation(connection: sqlite3.Connection) -> str:
+            row = connection.execute(
+                "SELECT object_key, status FROM analyses WHERE id = ?",
+                (analysis_id,),
+            ).fetchone()
+            if row is None:
+                raise AnalysisNotFoundError(analysis_id)
+            if row["status"] in active:
+                raise AnalysisDeleteConflictError(analysis_id)
+            connection.execute("DELETE FROM overlay_exports WHERE analysis_id = ?", (analysis_id,))
+            connection.execute("DELETE FROM analysis_events WHERE analysis_id = ?", (analysis_id,))
+            connection.execute("DELETE FROM analyses WHERE id = ?", (analysis_id,))
+            return str(row["object_key"])
+
+        return await self._transaction(operation)
+
     async def get_object_key(self, analysis_id: str) -> str:
         row = await self._run(self._get_row_sync, analysis_id)
         if row is None:
@@ -195,6 +236,9 @@ class SQLiteAnalysisRepository:
             "pose_object_key",
             "metric_summary_json",
             "metric_object_key",
+            "inferred_view",
+            "effective_view",
+            "view_confidence",
             "segmentation_summary_json",
             "segmentation_object_key",
             "capabilities_json",
@@ -297,6 +341,19 @@ class SQLiteAnalysisRepository:
                 (analysis_id,),
             ).fetchone()
 
+    def _list_rows_sync(self, limit: int, offset: int) -> list[sqlite3.Row]:
+        with self._connect() as connection:
+            return list(
+                connection.execute(
+                    """
+                    SELECT * FROM analyses
+                    ORDER BY created_at DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (limit, offset),
+                ).fetchall()
+            )
+
     @staticmethod
     def _insert_event(
         connection: sqlite3.Connection,
@@ -333,6 +390,9 @@ class SQLiteAnalysisRepository:
             expected_size_bytes=row["expected_size_bytes"],
             actual_size_bytes=row["actual_size_bytes"],
             declared_view=row["declared_view"],
+            inferred_view=row["inferred_view"],
+            effective_view=row["effective_view"],
+            view_confidence=row["view_confidence"],
             status=row["status"],
             progress_percent=row["progress_percent"],
             status_message=row["status_message"],
@@ -442,18 +502,12 @@ class SQLiteAnalysisRepository:
         row = await self._run(self._get_export_row_sync, export_id)
         if row is None:
             raise AnalysisNotFoundError(export_id)
-        return OverlayExportResponse(
-            id=row["id"],
-            analysis_id=row["analysis_id"],
-            status=row["status"],
-            progress_percent=row["progress_percent"],
-            status_message=row["status_message"],
-            width=row["width"],
-            height=row["height"],
-            error_code=row["error_code"],
-            created_at=datetime.fromisoformat(row["created_at"]),
-            updated_at=datetime.fromisoformat(row["updated_at"]),
-        )
+        return self._to_export_response(row)
+
+    async def list_exports(self, analysis_id: str) -> list[OverlayExportResponse]:
+        await self.get(analysis_id)
+        rows = await self._run(self._list_export_rows_sync, analysis_id)
+        return [self._to_export_response(row) for row in rows]
 
     async def get_export_object_key(self, export_id: str) -> str:
         row = await self._run(self._get_export_row_sync, export_id)
@@ -506,3 +560,31 @@ class SQLiteAnalysisRepository:
                 "SELECT * FROM overlay_exports WHERE id = ?",
                 (export_id,),
             ).fetchone()
+
+    def _list_export_rows_sync(self, analysis_id: str) -> list[sqlite3.Row]:
+        with self._connect() as connection:
+            return list(
+                connection.execute(
+                    """
+                    SELECT * FROM overlay_exports
+                    WHERE analysis_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (analysis_id,),
+                ).fetchall()
+            )
+
+    @staticmethod
+    def _to_export_response(row: sqlite3.Row) -> OverlayExportResponse:
+        return OverlayExportResponse(
+            id=row["id"],
+            analysis_id=row["analysis_id"],
+            status=row["status"],
+            progress_percent=row["progress_percent"],
+            status_message=row["status_message"],
+            width=row["width"],
+            height=row["height"],
+            error_code=row["error_code"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )

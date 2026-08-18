@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from kayak_api import __version__
 from kayak_api.config import Settings, get_settings
@@ -30,7 +30,11 @@ from kayak_api.models import (
 )
 from kayak_api.pose import MediaPipePoseEstimator
 from kayak_api.queue import JobQueue, MemoryJobQueue, RedisJobQueue
-from kayak_api.repository import AnalysisNotFoundError, SQLiteAnalysisRepository
+from kayak_api.repository import (
+    AnalysisDeleteConflictError,
+    AnalysisNotFoundError,
+    SQLiteAnalysisRepository,
+)
 from kayak_api.storage import LocalBlobStore, StorageError
 from kayak_api.worker import AnalysisWorker
 
@@ -159,6 +163,15 @@ async def create_analysis(
     )
 
 
+@app.get("/api/v1/analyses", response_model=list[AnalysisResponse])
+async def list_analyses(
+    service: Services,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[AnalysisResponse]:
+    return await service.repository.list_analyses(limit=limit, offset=offset)
+
+
 @app.put(
     "/api/v1/analyses/{analysis_id}/upload",
     name="upload_analysis_video",
@@ -241,6 +254,47 @@ async def get_analysis(analysis_id: str, service: Services) -> AnalysisResponse:
         raise HTTPException(status_code=404, detail="Analysis not found") from error
 
 
+@app.delete("/api/v1/analyses/{analysis_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_analysis(analysis_id: str, service: Services) -> Response:
+    try:
+        object_key = await service.repository.delete_analysis(analysis_id)
+        prefix = "/".join(object_key.split("/")[:3])
+        await service.storage.delete_prefix(prefix)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except AnalysisDeleteConflictError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="Active analyses cannot be deleted until processing finishes",
+        ) from error
+    except AnalysisNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Analysis not found") from error
+    except StorageError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.get(
+    "/api/v1/analyses/{analysis_id}/source",
+    response_class=FileResponse,
+)
+async def download_source_video(
+    analysis_id: str,
+    service: Services,
+) -> FileResponse:
+    try:
+        analysis = await service.repository.get(analysis_id)
+        object_key = await service.repository.get_object_key(analysis_id)
+        path = service.storage.local_path(object_key)
+        return FileResponse(
+            path,
+            media_type=analysis.content_type,
+            filename=analysis.filename,
+        )
+    except AnalysisNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Analysis not found") from error
+    except StorageError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.get("/api/v1/analyses/{analysis_id}/pose", response_model=None)
 async def get_pose_result(
     analysis_id: str,
@@ -287,6 +341,7 @@ async def get_metric_result(
         if not {
             "FRONT_METRICS",
             "SIDE_METRICS",
+            "BACK_METRICS",
         }.intersection(analysis.capabilities):
             raise HTTPException(
                 status_code=409,
@@ -374,6 +429,7 @@ async def create_overlay_export(
             payload.portrait_center_gap_ratio if payload else 0.24
         )
         include_final_statistics = payload.include_final_statistics if payload else True
+        include_head_landmarks = payload.include_head_landmarks if payload else True
         analysis = await service.repository.get(analysis_id)
         if analysis.status != AnalysisStatus.COMPLETED:
             raise HTTPException(status_code=409, detail="Analysis is not complete")
@@ -418,6 +474,7 @@ async def create_overlay_export(
                 paddle_angle_label_position=paddle_angle_label_position,
                 portrait_center_gap_ratio=portrait_center_gap_ratio,
                 include_final_statistics=include_final_statistics,
+                include_head_landmarks=include_head_landmarks,
                 export_paddle_angles=export_paddle_angles,
                 paddle_angle_reference=paddle_angle_reference,
             )
@@ -456,6 +513,25 @@ async def get_overlay_export(
 
 
 @app.get(
+    "/api/v1/analyses/{analysis_id}/overlay-exports",
+    response_model=list[OverlayExportResponse],
+)
+async def list_overlay_exports(
+    analysis_id: str,
+    request: Request,
+    service: Services,
+) -> list[OverlayExportResponse]:
+    try:
+        exports = await service.repository.list_exports(analysis_id)
+        return [
+            _export_with_download_url(export, analysis_id, request)
+            for export in exports
+        ]
+    except AnalysisNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Analysis not found") from error
+
+
+@app.get(
     "/api/v1/analyses/{analysis_id}/overlay-exports/{export_id}/download",
     name="download_overlay_export",
     response_class=FileResponse,
@@ -482,3 +558,20 @@ async def download_overlay_export(
         raise HTTPException(status_code=404, detail="Export not found") from error
     except StorageError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+def _export_with_download_url(
+    export: OverlayExportResponse,
+    analysis_id: str,
+    request: Request,
+) -> OverlayExportResponse:
+    if export.status != ExportStatus.COMPLETED:
+        return export
+    download_url = str(
+        request.url_for(
+            "download_overlay_export",
+            analysis_id=analysis_id,
+            export_id=export.id,
+        )
+    )
+    return export.model_copy(update={"download_url": download_url})

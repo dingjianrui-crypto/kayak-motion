@@ -3,16 +3,21 @@ import {
   completeUpload,
   createAnalysis,
   createOverlayExport,
+  deleteAnalysis,
   getAnalysis,
+  getAnalyses,
   getMetrics,
   getOverlayExport,
+  getOverlayExports,
   getPose,
   getSegmentation,
+  sourceVideoUrl,
   uploadVideo,
 } from "./api";
 import type {
   Analysis,
   AnalysisStatus,
+  EffectiveView,
   MetricFrame,
   MetricResult,
   MetricStripPosition,
@@ -27,12 +32,24 @@ import type {
   ViewType,
 } from "./types";
 
+type MetricProfile = "FRONT" | "SIDE" | "BACK";
+
 const TERMINAL_STATUSES = new Set<AnalysisStatus>([
   "COMPLETED",
   "REJECTED",
   "FAILED",
   "INTERRUPTED",
 ]);
+
+const ACTIVE_STATUSES = new Set<AnalysisStatus>([
+  "QUEUED",
+  "VALIDATING",
+  "EXTRACTING_POSE",
+  "COMPUTING_METRICS",
+  "SEGMENTING_OBJECTS",
+  "GENERATING_ARTIFACTS",
+]);
+const TASK_PAGE_SIZE = 10;
 
 type AppStep = "SELECT" | "UPLOADING" | "PROCESSING" | "RESULT";
 
@@ -74,23 +91,200 @@ const DEFAULT_SEGMENTATION: SegmentationRequest = {
   ...SEGMENTATION_PRESETS.RECALL_FIRST,
 };
 
+function viewLabel(view: ViewType | EffectiveView): string {
+  if (view === "AUTO") return "Auto";
+  if (view === "UNKNOWN") return "Unknown";
+  return `${view[0]}${view.slice(1).toLowerCase()} view`;
+}
+
+function resolveMetricProfile(
+  analysis: Analysis,
+  metricResult: MetricResult | null,
+): MetricProfile {
+  if (metricResult?.profile) return metricResult.profile;
+  if (analysis.effective_view && analysis.effective_view !== "UNKNOWN") {
+    return analysis.effective_view;
+  }
+  if (analysis.declared_view !== "AUTO") return analysis.declared_view;
+  return "FRONT";
+}
+
+function viewSourceLabel(analysis: Analysis): string {
+  if (analysis.declared_view === "AUTO") {
+    const confidence =
+      analysis.view_confidence !== null
+        ? ` · ${Math.round(analysis.view_confidence * 100)}% confidence`
+        : "";
+    return `Auto inferred ${viewLabel(analysis.effective_view ?? "UNKNOWN")}${confidence}`;
+  }
+  if (
+    analysis.inferred_view &&
+    analysis.inferred_view !== "UNKNOWN" &&
+    analysis.inferred_view !== analysis.declared_view
+  ) {
+    return `${viewLabel(analysis.declared_view)} source · detected ${viewLabel(analysis.inferred_view)}`;
+  }
+  return `${viewLabel(analysis.declared_view)} source`;
+}
+
 function App() {
   const [file, setFile] = useState<File | null>(null);
-  const [view, setView] = useState<ViewType>("SIDE");
+  const [view, setView] = useState<ViewType>("AUTO");
   const [metricStripPosition, setMetricStripPosition] =
     useState<MetricStripPosition>("BOTTOM");
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [analyses, setAnalyses] = useState<Analysis[]>([]);
   const [poseResult, setPoseResult] = useState<PoseResult | null>(null);
   const [metricResult, setMetricResult] = useState<MetricResult | null>(null);
   const [segmentationResult, setSegmentationResult] =
     useState<SegmentationResult | null>(null);
+  const [overlayExports, setOverlayExports] = useState<OverlayExport[]>([]);
   const [segmentation, setSegmentation] =
     useState<SegmentationRequest>(DEFAULT_SEGMENTATION);
   const [analysisId, setAnalysisId] = useState<string | null>(null);
+  const [taskPage, setTaskPage] = useState(0);
+  const [hasNextTaskPage, setHasNextTaskPage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [step, setStep] = useState<AppStep>("SELECT");
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  const loadAnalysesPage = async (page: number) => {
+    const items = await getAnalyses(TASK_PAGE_SIZE + 1, page * TASK_PAGE_SIZE);
+    const visibleItems = items.slice(0, TASK_PAGE_SIZE);
+    setAnalyses(visibleItems);
+    setHasNextTaskPage(items.length > TASK_PAGE_SIZE);
+    if (analysisId) {
+      const selected = visibleItems.find((item) => item.id === analysisId);
+      if (selected) setAnalysis(selected);
+    }
+  };
+
+  const refreshAnalyses = async () => {
+    await loadAnalysesPage(taskPage);
+  };
+
+  const loadAnalysisArtifacts = async (target: Analysis) => {
+    setPoseResult(null);
+    setMetricResult(null);
+    setSegmentationResult(null);
+    setOverlayExports([]);
+    const tasks: Promise<void>[] = [
+      getOverlayExports(target.id)
+        .then(setOverlayExports)
+        .catch((exportError) => setError(asMessage(exportError))),
+    ];
+    if (target.capabilities.includes("POSE_LANDMARKS")) {
+      tasks.push(
+        getPose(target.id)
+          .then(setPoseResult)
+          .catch((poseError) => setError(asMessage(poseError))),
+      );
+    }
+    if (hasMetricCapability(target)) {
+      tasks.push(
+        getMetrics(target.id)
+          .then(setMetricResult)
+          .catch((metricError) => setError(asMessage(metricError))),
+      );
+    }
+    if (target.capabilities.includes("PADDLE_BOAT_ANGLES")) {
+      tasks.push(
+        getSegmentation(target.id)
+          .then(setSegmentationResult)
+          .catch((segmentationError) => setError(asMessage(segmentationError))),
+      );
+    }
+    await Promise.all(tasks);
+  };
+
+  const openAnalysis = async (targetId: string) => {
+    setError(null);
+    setFile(null);
+    if (fileInput.current) fileInput.current.value = "";
+    try {
+      const next = await getAnalysis(targetId);
+      setAnalysisId(next.id);
+      setAnalysis(next);
+      if (TERMINAL_STATUSES.has(next.status)) {
+        await loadAnalysisArtifacts(next);
+        setStep("RESULT");
+      } else if (ACTIVE_STATUSES.has(next.status)) {
+        setPoseResult(null);
+        setMetricResult(null);
+        setSegmentationResult(null);
+        setOverlayExports([]);
+        setStep("PROCESSING");
+      } else {
+        setStep("SELECT");
+      }
+    } catch (openError) {
+      setError(asMessage(openError));
+    }
+  };
+
+  const removeAnalysis = async (target: Analysis) => {
+    if (!canDeleteTask(target)) return;
+    const confirmed = window.confirm(
+      `Delete "${target.filename}" and its local analysis artifacts?`,
+    );
+    if (!confirmed) return;
+    setError(null);
+    try {
+      await deleteAnalysis(target.id);
+      const nextPage = analyses.length === 1 && taskPage > 0 ? taskPage - 1 : taskPage;
+      setTaskPage(nextPage);
+      await loadAnalysesPage(nextPage);
+      if (analysisId === target.id) {
+        reset();
+      }
+    } catch (deleteError) {
+      setError(asMessage(deleteError));
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const items = await getAnalyses(TASK_PAGE_SIZE + 1, 0);
+        if (!active) return;
+        setAnalyses(items.slice(0, TASK_PAGE_SIZE));
+        setHasNextTaskPage(items.length > TASK_PAGE_SIZE);
+      } catch (listError) {
+        if (active) setError(asMessage(listError));
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!analyses.some((item) => ACTIVE_STATUSES.has(item.status))) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      getAnalyses(TASK_PAGE_SIZE + 1, taskPage * TASK_PAGE_SIZE)
+        .then((items) => {
+          if (!active) return;
+          const visibleItems = items.slice(0, TASK_PAGE_SIZE);
+          setAnalyses(visibleItems);
+          setHasNextTaskPage(items.length > TASK_PAGE_SIZE);
+          if (analysisId) {
+            const selected = visibleItems.find((item) => item.id === analysisId);
+            if (selected) setAnalysis(selected);
+          }
+        })
+        .catch((listError) => {
+          if (active) setError(asMessage(listError));
+        });
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [analyses, analysisId, taskPage]);
 
   useEffect(() => {
     if (!analysisId || step !== "PROCESSING") return;
@@ -103,24 +297,8 @@ function App() {
         setAnalysis(next);
         if (TERMINAL_STATUSES.has(next.status)) {
           setStep("RESULT");
-          if (next.capabilities.includes("POSE_LANDMARKS")) {
-            void getPose(next.id)
-              .then(setPoseResult)
-              .catch((poseError) => setError(asMessage(poseError)));
-          }
-          if (
-            next.capabilities.includes("FRONT_METRICS") ||
-            next.capabilities.includes("SIDE_METRICS")
-          ) {
-            void getMetrics(next.id)
-              .then(setMetricResult)
-              .catch((metricError) => setError(asMessage(metricError)));
-          }
-          if (next.capabilities.includes("PADDLE_BOAT_ANGLES")) {
-            void getSegmentation(next.id)
-              .then(setSegmentationResult)
-              .catch((segmentationError) => setError(asMessage(segmentationError)));
-          }
+          void loadAnalysisArtifacts(next);
+          void refreshAnalyses();
         }
       } catch (pollError) {
         if (active) setError(asMessage(pollError));
@@ -145,12 +323,19 @@ function App() {
     setError(null);
     setStep("UPLOADING");
     setUploadProgress(0);
+    setPoseResult(null);
+    setMetricResult(null);
+    setSegmentationResult(null);
+    setOverlayExports([]);
     try {
       const created = await createAnalysis(file, view, segmentation);
+      setTaskPage(0);
+      void loadAnalysesPage(0);
       setAnalysisId(created.analysis_id);
       await uploadVideo(file, created.upload_plan, setUploadProgress);
       const queued = await completeUpload(created.analysis_id);
       setAnalysis(queued);
+      void loadAnalysesPage(0);
       setStep("PROCESSING");
     } catch (startError) {
       setError(asMessage(startError));
@@ -164,6 +349,7 @@ function App() {
     setPoseResult(null);
     setMetricResult(null);
     setSegmentationResult(null);
+    setOverlayExports([]);
     setSegmentation(DEFAULT_SEGMENTATION);
     setAnalysisId(null);
     setUploadProgress(0);
@@ -171,6 +357,9 @@ function App() {
     setStep("SELECT");
     if (fileInput.current) fileInput.current.value = "";
   };
+
+  const videoSource =
+    previewUrl ?? (analysis && analysis.status !== "UPLOADING" ? sourceVideoUrl(analysis.id) : null);
 
   return (
     <main className="app-shell">
@@ -245,12 +434,140 @@ function App() {
           metricStripPosition={metricStripPosition}
           setMetricStripPosition={setMetricStripPosition}
           poseResult={poseResult}
-          previewUrl={previewUrl}
+          videoSource={videoSource}
           segmentationResult={segmentationResult}
+          overlayExports={overlayExports}
+          setOverlayExports={setOverlayExports}
           onReset={reset}
         />
       )}
+      <TaskTable
+        analyses={analyses}
+        activeAnalysisId={analysisId}
+        hasNextPage={hasNextTaskPage}
+        onOpen={(id) => void openAnalysis(id)}
+        onDelete={(item) => void removeAnalysis(item)}
+        onPageChange={(page) => {
+          setTaskPage(page);
+          void loadAnalysesPage(page);
+        }}
+        page={taskPage}
+      />
     </main>
+  );
+}
+
+function TaskTable({
+  analyses,
+  activeAnalysisId,
+  hasNextPage,
+  onOpen,
+  onDelete,
+  onPageChange,
+  page,
+}: {
+  analyses: Analysis[];
+  activeAnalysisId: string | null;
+  hasNextPage: boolean;
+  onOpen: (analysisId: string) => void;
+  onDelete: (analysis: Analysis) => void;
+  onPageChange: (page: number) => void;
+  page: number;
+}) {
+  if (!analyses.length) return null;
+  return (
+    <section className="card task-history">
+      <div className="task-history-heading">
+        <div>
+          <p className="eyebrow">Saved tasks</p>
+          <h2>Analysis history</h2>
+        </div>
+        <span>
+          Page {page + 1} · Showing {analyses.length} tasks
+        </span>
+      </div>
+      <div className="task-table-wrap">
+        <table className="task-table">
+          <thead>
+            <tr>
+              <th>Video</th>
+              <th>View</th>
+              <th>Status</th>
+              <th>Progress</th>
+              <th>Updated</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {analyses.map((item) => (
+              <tr
+                className={item.id === activeAnalysisId ? "active-task" : ""}
+                key={item.id}
+              >
+                <td>
+                  <strong>{item.filename}</strong>
+                  <small>{item.id}</small>
+                </td>
+                <td>{taskViewLabel(item)}</td>
+                <td>
+                  <span className={`task-status ${statusClass(item.status)}`}>
+                    {item.status.replaceAll("_", " ")}
+                  </span>
+                </td>
+                <td>
+                  <div className="task-progress">
+                    <span style={{ width: `${item.progress_percent}%` }} />
+                  </div>
+                  <small>{item.progress_percent}%</small>
+                </td>
+                <td>{formatDateTime(item.updated_at)}</td>
+                <td>
+                  <div className="task-actions">
+                    <button
+                      className="export-button compact"
+                      disabled={!canOpenTask(item)}
+                      onClick={() => onOpen(item.id)}
+                      type="button"
+                    >
+                      {item.status === "COMPLETED"
+                        ? "Open / export"
+                        : TERMINAL_STATUSES.has(item.status)
+                          ? "Open"
+                          : "Track"}
+                    </button>
+                    <button
+                      className="delete-task-button"
+                      disabled={!canDeleteTask(item)}
+                      onClick={() => onDelete(item)}
+                      type="button"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="task-pagination">
+        <button
+          disabled={page === 0}
+          onClick={() => onPageChange(Math.max(0, page - 1))}
+          type="button"
+        >
+          Previous
+        </button>
+        <span>Page {page + 1}</span>
+        <button
+          disabled={!hasNextPage}
+          onClick={() => onPageChange(page + 1)}
+          type="button"
+        >
+          Next
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -296,22 +613,22 @@ function UploadPanel({
         <p className="eyebrow">Sprint kayak · Real water</p>
         <h1>Inspect the video before measuring movement.</h1>
         <p className="lede">
-          Upload a continuous front- or side-view recording. The app validates the
-          source, tracks body landmarks, and displays only measurements supported by
-          the selected camera view.
+          Upload a continuous kayak recording. Choose a known camera view, or let
+          the app infer it from the tracked skeleton before selecting supported
+          measurements.
         </p>
 
         <div className="view-picker">
           <span className="field-label">Camera view</span>
           <div className="segmented">
-            {(["SIDE", "FRONT"] as const).map((option) => (
+            {(["AUTO", "SIDE", "FRONT", "BACK"] as const).map((option) => (
               <button
                 className={view === option ? "selected" : ""}
                 key={option}
                 onClick={() => setView(option)}
                 type="button"
               >
-                {option === "SIDE" ? "Side view" : "Front view"}
+                {viewLabel(option)}
               </button>
             ))}
           </div>
@@ -504,9 +821,11 @@ function ExportSettings({
   paddleAnglePosition,
   paddleAngleReference,
   portraitCenterGapRatio,
+  includeHeadLandmarks,
   setExportPaddleAngles,
   setPaddleAngleReference,
   setPortraitCenterGapRatio,
+  setIncludeHeadLandmarks,
   setBodyPosition,
 }: {
   bodyPosition: MetricStripPosition;
@@ -516,27 +835,30 @@ function ExportSettings({
   paddleAnglePosition: MetricStripPosition;
   paddleAngleReference: PaddleAngleReference;
   portraitCenterGapRatio: number;
+  includeHeadLandmarks: boolean;
   setExportPaddleAngles: (enabled: boolean) => void;
   setPaddleAngleReference: (reference: PaddleAngleReference) => void;
   setPortraitCenterGapRatio: (ratio: number) => void;
+  setIncludeHeadLandmarks: (enabled: boolean) => void;
   setBodyPosition: (position: MetricStripPosition) => void;
 }) {
   return (
     <div className="export-settings">
       <div>
         <span className="field-label">Export body metrics</span>
-        <div className="segmented">
+        <select
+          className="export-position-select"
+          onChange={(event) =>
+            setBodyPosition(event.currentTarget.value as MetricStripPosition)
+          }
+          value={bodyPosition}
+        >
           {(["TOP", "BOTTOM"] as const).map((option) => (
-            <button
-              className={bodyPosition === option ? "selected" : ""}
-              key={option}
-              onClick={() => setBodyPosition(option)}
-              type="button"
-            >
+            <option key={option} value={option}>
               {formatStripPosition(option)}
-            </button>
+            </option>
           ))}
-        </div>
+        </select>
       </div>
       <label className="portrait-distance-control">
         <span className="field-label">Portrait distance</span>
@@ -551,6 +873,14 @@ function ExportSettings({
           value={portraitCenterGapRatio}
         />
         <strong>{Math.round(portraitCenterGapRatio * 100)}%</strong>
+      </label>
+      <label className="head-landmark-toggle">
+        <input
+          checked={includeHeadLandmarks}
+          onChange={(event) => setIncludeHeadLandmarks(event.currentTarget.checked)}
+          type="checkbox"
+        />
+        <span>Head points</span>
       </label>
       <div className="angle-export-settings">
         <label className="angle-export-toggle">
@@ -620,8 +950,10 @@ function ResultPanel({
   metricStripPosition,
   setMetricStripPosition,
   poseResult,
-  previewUrl,
+  videoSource,
   segmentationResult,
+  overlayExports,
+  setOverlayExports,
   onReset,
 }: {
   analysis: Analysis;
@@ -629,21 +961,24 @@ function ResultPanel({
   metricStripPosition: MetricStripPosition;
   setMetricStripPosition: (position: MetricStripPosition) => void;
   poseResult: PoseResult | null;
-  previewUrl: string | null;
+  videoSource: string | null;
   segmentationResult: SegmentationResult | null;
+  overlayExports: OverlayExport[];
+  setOverlayExports: React.Dispatch<React.SetStateAction<OverlayExport[]>>;
   onReset: () => void;
 }) {
   const accepted = analysis.status === "COMPLETED";
-  const [overlayExports, setOverlayExports] = useState<OverlayExport[]>([]);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportPaddleAngles, setExportPaddleAngles] = useState(false);
   const [includeFinalStatistics, setIncludeFinalStatistics] = useState(true);
+  const [includeHeadLandmarks, setIncludeHeadLandmarks] = useState(true);
   const [portraitCenterGapRatio, setPortraitCenterGapRatio] = useState(0.24);
   const [paddleAngleReference, setPaddleAngleReference] =
     useState<PaddleAngleReference>("BOAT");
   const paddleAnglePosition = oppositeMetricStripPosition(metricStripPosition);
   const hasPaddleAngles = analysis.capabilities.includes("PADDLE_BOAT_ANGLES");
   const segmentationSummary = segmentationResult?.summary ?? analysis.segmentation_summary;
+  const activeView = resolveMetricProfile(analysis, metricResult);
   const hasBoatReference = Boolean(
     segmentationSummary &&
       segmentationSummary.prompts.length > 1 &&
@@ -703,6 +1038,7 @@ function ResultPanel({
         exportPaddleAngles ? paddleAnglePosition : null,
         portraitCenterGapRatio,
         includeFinalStatistics,
+        includeHeadLandmarks,
         exportPaddleAngles,
         effectivePaddleAngleReference,
       );
@@ -717,7 +1053,7 @@ function ResultPanel({
       <div className="card video-card">
         <div className="video-heading">
           <div>
-            <p className="eyebrow">{analysis.declared_view.toLowerCase()}-view source</p>
+            <p className="eyebrow">{viewSourceLabel(analysis)}</p>
             <h2>{analysis.filename}</h2>
           </div>
           <span className={`status-chip ${accepted ? "accepted" : "rejected"}`}>
@@ -732,15 +1068,17 @@ function ResultPanel({
           paddleAnglePosition={paddleAnglePosition}
           paddleAngleReference={effectivePaddleAngleReference}
           portraitCenterGapRatio={portraitCenterGapRatio}
+          includeHeadLandmarks={includeHeadLandmarks}
           setExportPaddleAngles={setExportPaddleAngles}
           setPaddleAngleReference={setPaddleAngleReference}
           setPortraitCenterGapRatio={setPortraitCenterGapRatio}
+          setIncludeHeadLandmarks={setIncludeHeadLandmarks}
           setBodyPosition={setMetricStripPosition}
         />
-        {previewUrl && (
+        {videoSource && (
           <PoseVideo
             canExport={analysis.capabilities.includes("POSE_LANDMARKS")}
-            declaredView={analysis.declared_view}
+            activeView={activeView}
             metricSummary={analysis.metric_summary}
             metricResult={metricResult}
             metricStripPosition={metricStripPosition}
@@ -750,8 +1088,14 @@ function ResultPanel({
             overlayExport={overlayExports[0] ?? null}
             overlayExports={overlayExports}
             poseResult={poseResult}
-            source={previewUrl}
+            source={videoSource}
           />
+        )}
+        {!videoSource && (
+          <div className="video-placeholder">
+            <strong>Video preview unavailable</strong>
+            <span>Tasks can be reopened after the source upload completes.</span>
+          </div>
         )}
         <p className="video-note">
           Cyan landmarks are high confidence; amber landmarks are limited confidence.
@@ -777,6 +1121,8 @@ function ResultPanel({
             <Metric label="Frame rate" value={`${analysis.video_metadata.frame_rate.toFixed(1)} fps`} />
             <Metric label="Resolution" value={`${analysis.video_metadata.width}×${analysis.video_metadata.height}`} />
             <Metric label="Codec" value={analysis.video_metadata.codec ?? "Unknown"} />
+            <Metric label="Selected view" value={viewLabel(analysis.declared_view)} />
+            <Metric label="Effective view" value={analysis.effective_view ? viewLabel(analysis.effective_view) : "Pending"} />
           </dl>
         )}
 
@@ -864,7 +1210,7 @@ function PoseVideo({
   metricStripPosition,
   includeFinalStatistics,
   setIncludeFinalStatistics,
-  declaredView,
+  activeView,
   canExport,
   overlayExport,
   overlayExports,
@@ -877,7 +1223,7 @@ function PoseVideo({
   metricStripPosition: MetricStripPosition;
   includeFinalStatistics: boolean;
   setIncludeFinalStatistics: (enabled: boolean) => void;
-  declaredView: ViewType;
+  activeView: MetricProfile;
   canExport: boolean;
   overlayExport: OverlayExport | null;
   overlayExports: OverlayExport[];
@@ -970,7 +1316,7 @@ function PoseVideo({
         context.stroke();
       }
       if (metricFrame) {
-        drawAngleAnnotations(context, points, metricFrame.metrics, declaredView);
+        drawAngleAnnotations(context, points, metricFrame.metrics, activeView);
       }
     };
 
@@ -994,7 +1340,7 @@ function PoseVideo({
       window.clearInterval(fallbackTimer);
       window.removeEventListener("resize", draw);
     };
-  }, [metricResult, poseResult, showSkeleton]);
+  }, [activeView, metricResult, poseResult, showSkeleton]);
 
   return (
     <>
@@ -1009,14 +1355,14 @@ function PoseVideo({
         />
         <canvas ref={canvasRef} />
         {metricResult || metricSummary ? (
-          declaredView === "FRONT" ? (
-            <FrontMetricStrip
+          activeView === "SIDE" ? (
+            <SideMetricStrip
               current={currentMetrics}
               position={metricStripPosition}
               summary={metricResult?.summary ?? metricSummary ?? {}}
             />
           ) : (
-            <SideMetricStrip
+            <FrontMetricStrip
               current={currentMetrics}
               position={metricStripPosition}
               summary={metricResult?.summary ?? metricSummary ?? {}}
@@ -1030,7 +1376,7 @@ function PoseVideo({
         {showFinalStatistics && (
           <MetricStatistics
             overlay
-            profile={declaredView}
+            profile={activeView}
             summary={metricResult?.summary ?? metricSummary ?? {}}
           />
         )}
@@ -1113,7 +1459,7 @@ function drawAngleAnnotations(
   context: CanvasRenderingContext2D,
   points: Map<string, CanvasPoint>,
   metrics: Record<string, MetricValue>,
-  profile: ViewType,
+  profile: MetricProfile,
 ) {
   if (profile === "SIDE") {
     drawJointAngle(
@@ -1400,7 +1746,7 @@ function MetricStatistics({
   summary,
   overlay = false,
 }: {
-  profile: ViewType;
+  profile: MetricProfile;
   summary: Record<string, MetricValue>;
   overlay?: boolean;
 }) {
@@ -1592,6 +1938,48 @@ function formatStripPosition(position: MetricStripPosition): string {
 
 function oppositeMetricStripPosition(position: MetricStripPosition): MetricStripPosition {
   return position === "TOP" ? "BOTTOM" : "TOP";
+}
+
+function hasMetricCapability(analysis: Analysis): boolean {
+  return (
+    analysis.capabilities.includes("FRONT_METRICS") ||
+    analysis.capabilities.includes("SIDE_METRICS") ||
+    analysis.capabilities.includes("BACK_METRICS")
+  );
+}
+
+function canOpenTask(analysis: Analysis): boolean {
+  return analysis.status !== "CREATED" && analysis.status !== "UPLOADING";
+}
+
+function canDeleteTask(analysis: Analysis): boolean {
+  return analysis.status !== "UPLOADING" && !ACTIVE_STATUSES.has(analysis.status);
+}
+
+function statusClass(status: AnalysisStatus): string {
+  if (status === "COMPLETED") return "complete";
+  if (status === "REJECTED" || status === "FAILED" || status === "INTERRUPTED") {
+    return "problem";
+  }
+  if (ACTIVE_STATUSES.has(status)) return "active";
+  return "pending";
+}
+
+function taskViewLabel(analysis: Analysis): string {
+  const effective =
+    analysis.effective_view && analysis.effective_view !== "UNKNOWN"
+      ? ` → ${viewLabel(analysis.effective_view)}`
+      : "";
+  return `${viewLabel(analysis.declared_view)}${effective}`;
+}
+
+function formatDateTime(value: string): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
 }
 
 function clampNumber(value: number, min: number, max: number): number {

@@ -1,7 +1,8 @@
 # Sprint Kayak Analyzer
 
 Phase 1 prototype for extracting and visualizing measurable body motion from
-front-view or side-view sprint kayak videos.
+front-view, side-view, or back-view sprint kayak videos, with an automatic
+view-selection mode.
 
 The current implementation provides:
 
@@ -16,6 +17,10 @@ The current implementation provides:
 - draw a synchronized, toggleable skeleton overlay; and
 - calculate front-view shoulder tilt, torso lateral lean, head offset, and
   approximate stroke rate;
+- infer front, side, or back view from tracked skeleton geometry when Auto mode
+  is selected;
+- calculate back-view shoulder tilt, torso lateral lean, head offset, and
+  approximate stroke rate using the coronal-view metric profile;
 - calculate side-view left/right elbow angle, torso lean, hand height, and
   approximate stroke rate;
 - show synchronized measurements in compact top-of-video badges;
@@ -90,6 +95,11 @@ them through `/api/v1/analyses/{analysis_id}/segmentation`. If SAM3 is not
 configured or the segmentation job fails, the body-motion analysis can still
 complete with a validation issue explaining what happened.
 
+By default, the local worker keeps polling an active SAM3 job until SAM3 reaches
+a terminal state. Set `KAYAK_SAM3_JOB_TIMEOUT_SECONDS` to a positive value only
+if you want the local worker to stop waiting after that many seconds; `0` means
+no local SAM3 job timeout.
+
 The pose overlay currently assumes landscape video without rotation metadata.
 Video normalization, trajectory charts, and side-view measurements remain
 subsequent milestones.
@@ -99,6 +109,11 @@ and an em dash when unavailable. Positive shoulder tilt means the image-right
 shoulder is lower. Positive torso lean and head offset mean movement toward
 image-right. Stroke rate is explicitly approximate until the stroke-counting
 convention is validated with coaches.
+
+Back-view values currently reuse the front-view/coronal measurement profile with
+a distinct `BACK` metric profile so sign conventions can be refined separately.
+Auto mode stores the inferred view, effective view, and confidence; uncertain
+auto inference is rejected instead of fabricating view-specific measurements.
 
 Side-view overlays show approximate stroke rate, left elbow angle, right elbow
 angle, torso lean, and pose confidence. Hand-height measurements are retained in

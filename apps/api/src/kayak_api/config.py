@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     sam3_base_url: str | None = None
     sam3_poll_interval_seconds: float = 1.0
     sam3_timeout_seconds: float = 30.0
-    sam3_job_timeout_seconds: float = 1800.0
+    sam3_job_timeout_seconds: float = 0.0
 
     max_upload_bytes: int = 500 * 1024 * 1024
     max_video_seconds: float = 60.0

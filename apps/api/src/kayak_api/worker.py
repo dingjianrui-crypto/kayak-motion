@@ -5,9 +5,10 @@ import json
 
 from kayak_api.config import Settings
 from kayak_api.exporter import OverlayExportError, render_overlay_video
-from kayak_api.metrics import compute_front_metrics, compute_side_metrics
+from kayak_api.metrics import compute_back_metrics, compute_front_metrics, compute_side_metrics
 from kayak_api.models import (
     AnalysisStatus,
+    EffectiveView,
     ExportStatus,
     JobMessage,
     PoseSummary,
@@ -20,6 +21,40 @@ from kayak_api.repository import SQLiteAnalysisRepository
 from kayak_api.sam3 import Sam3Client, Sam3Error
 from kayak_api.storage import LocalBlobStore
 from kayak_api.video import VideoProbeError, probe_video, validate_metadata
+from kayak_api.view_inference import ViewInference, infer_view_from_pose
+
+
+def _effective_view(declared_view: ViewType, inferred_view: EffectiveView) -> EffectiveView:
+    if declared_view == ViewType.AUTO:
+        return inferred_view
+    return EffectiveView(declared_view.value)
+
+
+def _view_validation_issues(
+    declared_view: ViewType,
+    view_inference: ViewInference,
+) -> list[ValidationIssue]:
+    if declared_view == ViewType.AUTO:
+        return []
+    if view_inference.inferred_view == EffectiveView.UNKNOWN:
+        return []
+    if view_inference.confidence < 0.72:
+        return []
+    if view_inference.inferred_view.value == declared_view.value:
+        return []
+    return [
+        ValidationIssue(
+            code="DECLARED_VIEW_MISMATCH",
+            message=(
+                f"The selected {declared_view.value.lower()} view does not match "
+                f"the detected {view_inference.inferred_view.value.lower()} view."
+            ),
+            guidance=(
+                "Measurements use the selected view, but review the camera setting "
+                "before comparing results."
+            ),
+        )
+    ]
 
 
 class AnalysisWorker:
@@ -156,16 +191,59 @@ class AnalysisWorker:
             segmentation_summary_json: str | None = None
             segmentation_object_key: str | None = None
             capabilities = ["VIDEO_METADATA", "POSE_LANDMARKS", "SKELETON_OVERLAY"]
+            view_inference = infer_view_from_pose(pose_result)
+            effective_view = _effective_view(analysis.declared_view, view_inference.inferred_view)
+            view_issues = _view_validation_issues(analysis.declared_view, view_inference)
+            pose_issues.extend(view_issues)
+            if effective_view == EffectiveView.UNKNOWN:
+                pose_issues.append(
+                    ValidationIssue(
+                        code="VIEW_INFERENCE_UNCERTAIN",
+                        message="The camera view could not be inferred confidently.",
+                        guidance=(
+                            "Choose Front, Side, or Back manually, or upload a clearer "
+                            "single-view clip."
+                        ),
+                    )
+                )
+                await self.repository.update_status(
+                    job.analysis_id,
+                    AnalysisStatus.REJECTED,
+                    100,
+                    "Camera view could not be inferred automatically",
+                    validation_outcome=ValidationOutcome.REJECTED,
+                    validation_issues_json=json.dumps(
+                        [issue.model_dump(mode="json") for issue in pose_issues]
+                    ),
+                    video_metadata_json=serialized_metadata,
+                    pose_summary_json=json.dumps(pose_summary.model_dump(mode="json")),
+                    pose_object_key=pose_key,
+                    inferred_view=view_inference.inferred_view.value,
+                    effective_view=EffectiveView.UNKNOWN.value,
+                    view_confidence=view_inference.confidence,
+                    capabilities_json=json.dumps(
+                        ["VIDEO_METADATA", "POSE_LANDMARKS", "POSE_DIAGNOSTICS"]
+                    ),
+                )
+                return
+
             await self.repository.update_status(
                 job.analysis_id,
                 AnalysisStatus.COMPUTING_METRICS,
                 80,
-                f"Calculating {analysis.declared_view.value.lower()}-view measurements",
+                f"Calculating {effective_view.value.lower()}-view measurements",
+                inferred_view=view_inference.inferred_view.value,
+                effective_view=effective_view.value,
+                view_confidence=view_inference.confidence,
             )
-            if analysis.declared_view == ViewType.FRONT:
+            if effective_view == EffectiveView.FRONT:
                 metric_payload = compute_front_metrics(pose_result)
                 metric_filename = "front-metrics.json"
                 capabilities.append("FRONT_METRICS")
+            elif effective_view == EffectiveView.BACK:
+                metric_payload = compute_back_metrics(pose_result)
+                metric_filename = "back-metrics.json"
+                capabilities.append("BACK_METRICS")
             else:
                 metric_payload = compute_side_metrics(pose_result)
                 metric_filename = "side-metrics.json"
@@ -178,6 +256,8 @@ class AnalysisWorker:
             metric_summary_json = json.dumps(metric_payload["summary"])
 
             outcome = result.outcome
+            if view_issues:
+                outcome = ValidationOutcome.ACCEPTED_WITH_LIMITATIONS
             if coverage < 0.7:
                 outcome = ValidationOutcome.ACCEPTED_WITH_LIMITATIONS
                 pose_issues.append(
@@ -265,6 +345,9 @@ class AnalysisWorker:
                 pose_object_key=pose_key,
                 metric_summary_json=metric_summary_json,
                 metric_object_key=metric_object_key,
+                inferred_view=view_inference.inferred_view.value,
+                effective_view=effective_view.value,
+                view_confidence=view_inference.confidence,
                 segmentation_summary_json=segmentation_summary_json,
                 segmentation_object_key=segmentation_object_key,
                 capabilities_json=json.dumps(capabilities),
@@ -359,6 +442,7 @@ class AnalysisWorker:
                 job.metric_strip_position.value,
                 portrait_center_gap_ratio=job.portrait_center_gap_ratio,
                 include_final_statistics=job.include_final_statistics,
+                include_head_landmarks=job.include_head_landmarks,
                 segmentation_payload=segmentation_payload,
                 paddle_angle_reference=job.paddle_angle_reference.value,
                 paddle_angle_label_position=(

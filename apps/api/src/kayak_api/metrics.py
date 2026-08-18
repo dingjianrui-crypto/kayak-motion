@@ -23,6 +23,14 @@ class Measurement:
 
 
 def compute_front_metrics(pose: PoseResult) -> dict[str, object]:
+    return _compute_coronal_metrics(pose, "FRONT")
+
+
+def compute_back_metrics(pose: PoseResult) -> dict[str, object]:
+    return _compute_coronal_metrics(pose, "BACK")
+
+
+def _compute_coronal_metrics(pose: PoseResult, profile: str) -> dict[str, object]:
     frame_results: list[dict[str, object]] = []
     for frame in pose.frames:
         frame_results.append(
@@ -47,8 +55,8 @@ def compute_front_metrics(pose: PoseResult) -> dict[str, object]:
         ("SHOULDER_TILT", "TORSO_LATERAL_LEAN", "HEAD_OFFSET"),
     )
     return {
-        "profile": "FRONT",
-        "metric_version": "front-2d-v1",
+        "profile": profile,
+        "metric_version": f"{profile.lower()}-2d-v1",
         "sample_fps": pose.sample_fps,
         "summary": {
             "APPROX_STROKE_RATE": stroke_rate.to_dict(),

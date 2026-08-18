@@ -5,10 +5,11 @@
 This document translates the Phase 1 product requirements into an implementable
 system design.
 
-The system accepts a front-view or side-view video of one sprint kayak athlete
-on real water, extracts two-dimensional body motion, rejects or suppresses
-unreliable measurements, and presents synchronized overlays, charts, and data
-exports.
+The system accepts a front-view, side-view, or back-view video of one sprint
+kayak athlete on real water. It can also infer the view from detected skeleton
+geometry in Auto mode, extracts two-dimensional body motion, rejects or
+suppresses unreliable measurements, and presents synchronized overlays, charts,
+and data exports.
 
 Phase 1 is a measurement and visualization system. It does not score technique,
 diagnose injuries, or generate coaching advice.
@@ -18,7 +19,8 @@ diagnose injuries, or generate coaching advice.
 1. **Never invent a value.** Missing or unreliable measurements remain missing.
 2. **Every displayed metric is traceable.** Its landmarks, formula, confidence,
    view requirements, and processing version are recorded.
-3. **Front and side views are separate analysis profiles.**
+3. **Camera views are separate analysis profiles.** Auto mode chooses an
+   effective profile only when view inference is confident.
 4. **The original video is preserved.** Derived video and data are separate
    artifacts.
 5. **Pose models are replaceable.** The product must not depend permanently on
@@ -34,7 +36,7 @@ diagnose injuries, or generate coaching advice.
 
 - MP4 and MOV uploads
 - One athlete in a sprint kayak
-- User-declared front or side view
+- User-declared front, side, back, or auto view mode
 - Video suitability validation
 - 2D pose extraction
 - Temporal tracking and smoothing
@@ -1328,7 +1330,7 @@ Use synthetic landmarks with known expected values.
 
 Maintain a small, permission-cleared set covering:
 
-- front and side views;
+- front, side, back, and auto view modes;
 - 30 and 60 fps;
 - different resolutions and codecs;
 - athlete moving closer/farther;

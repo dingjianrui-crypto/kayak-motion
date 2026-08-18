@@ -212,6 +212,8 @@ h2 {
   border: 1px solid #203d38;
   border-radius: 12px;
   display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
   padding: 4px;
 }
 
@@ -220,7 +222,7 @@ h2 {
   border: 0;
   border-radius: 8px;
   color: #708a85;
-  padding: 9px 18px;
+  padding: 9px 14px;
 }
 
 .segmented button.selected {
@@ -445,6 +447,158 @@ h2 {
   margin-top: 12px;
 }
 
+.task-history {
+  margin-top: 22px;
+  padding: 22px;
+}
+
+.task-history-heading {
+  align-items: flex-start;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.task-history-heading span {
+  color: #7f9d97;
+  font-size: 12px;
+}
+
+.task-table-wrap {
+  overflow-x: auto;
+}
+
+.task-table {
+  border-collapse: collapse;
+  min-width: 850px;
+  width: 100%;
+}
+
+.task-table th {
+  color: #6f8b85;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  padding: 0 12px 10px;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.task-table td {
+  border-top: 1px solid #1d3833;
+  color: #bdd0cc;
+  font-size: 13px;
+  padding: 13px 12px;
+  vertical-align: middle;
+}
+
+.task-table tr.active-task td {
+  background: rgba(75, 226, 190, 0.06);
+}
+
+.task-table td strong,
+.task-table td small {
+  display: block;
+}
+
+.task-table td small {
+  color: #6f8b85;
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+.task-status {
+  border: 1px solid #2b4b45;
+  border-radius: 999px;
+  color: #9bb8b2;
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  min-width: 92px;
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.task-status.complete {
+  border-color: #2a6d5f;
+  color: #70e3c8;
+}
+
+.task-status.active {
+  border-color: #416f9a;
+  color: #8edcff;
+}
+
+.task-status.problem {
+  border-color: #73453f;
+  color: #efaaa5;
+}
+
+.task-progress {
+  background: #10231f;
+  border-radius: 999px;
+  height: 6px;
+  overflow: hidden;
+  width: 110px;
+}
+
+.task-progress span {
+  background: #4be2be;
+  display: block;
+  height: 100%;
+}
+
+.task-actions {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  white-space: nowrap;
+}
+
+.delete-task-button {
+  background: rgba(108, 47, 43, 0.22);
+  border: 1px solid #704640;
+  border-radius: 10px;
+  color: #efaaa5;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 6px 10px;
+}
+
+.delete-task-button:disabled {
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+  opacity: 0.45;
+}
+
+.task-pagination {
+  align-items: center;
+  border-top: 1px solid #1d3833;
+  color: #7f9d97;
+  display: flex;
+  font-size: 12px;
+  gap: 10px;
+  justify-content: flex-end;
+  padding-top: 14px;
+}
+
+.task-pagination button {
+  background: #0b201c;
+  border: 1px solid #29463f;
+  border-radius: 9px;
+  color: #bdd2cd;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 7px 10px;
+}
+
+.task-pagination button:disabled {
+  color: #617a75;
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .result-layout {
   display: grid;
   gap: 20px;
@@ -502,6 +656,23 @@ h2 {
   white-space: nowrap;
 }
 
+.video-placeholder {
+  align-items: center;
+  background: #081915;
+  border: 1px dashed #29463f;
+  border-radius: 14px;
+  color: #76938d;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 220px;
+  justify-content: center;
+}
+
+.video-placeholder strong {
+  color: #d6eae5;
+}
+
 .export-settings {
   align-items: end;
   border-bottom: 1px solid #203a35;
@@ -525,6 +696,16 @@ h2 {
   margin-top: 8px;
 }
 
+.export-position-select {
+  background: #0b201c;
+  border: 1px solid #2c514a;
+  border-radius: 10px;
+  color: #eef7f5;
+  min-height: 38px;
+  min-width: 128px;
+  padding: 8px 10px;
+}
+
 .portrait-distance-control {
   min-width: 170px;
 }
@@ -541,6 +722,21 @@ h2 {
   display: block;
   font: 700 12px "Manrope", sans-serif;
   margin-top: 3px;
+}
+
+.head-landmark-toggle {
+  align-items: center;
+  color: #bdd2cd;
+  display: flex;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 8px;
+  margin-bottom: 10px;
+  white-space: nowrap;
+}
+
+.head-landmark-toggle input {
+  accent-color: #4be2be;
 }
 
 .angle-export-settings {

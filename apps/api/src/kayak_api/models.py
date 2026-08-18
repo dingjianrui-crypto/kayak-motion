@@ -14,6 +14,15 @@ def utc_now() -> datetime:
 class ViewType(StrEnum):
     FRONT = "FRONT"
     SIDE = "SIDE"
+    BACK = "BACK"
+    AUTO = "AUTO"
+
+
+class EffectiveView(StrEnum):
+    FRONT = "FRONT"
+    SIDE = "SIDE"
+    BACK = "BACK"
+    UNKNOWN = "UNKNOWN"
 
 
 class AnalysisStatus(StrEnum):
@@ -166,6 +175,7 @@ class CreateOverlayExportRequest(BaseModel):
     paddle_angle_label_position: MetricStripPosition | None = None
     portrait_center_gap_ratio: float = Field(default=0.24, ge=0.18, le=0.36)
     include_final_statistics: bool = True
+    include_head_landmarks: bool = True
     export_paddle_angles: bool = False
     paddle_angle_reference: PaddleAngleReference = PaddleAngleReference.BOAT
 
@@ -210,6 +220,9 @@ class AnalysisResponse(BaseModel):
     expected_size_bytes: int
     actual_size_bytes: int | None = None
     declared_view: ViewType
+    inferred_view: EffectiveView | None = None
+    effective_view: EffectiveView | None = None
+    view_confidence: float | None = Field(default=None, ge=0, le=1)
     status: AnalysisStatus
     progress_percent: int
     status_message: str
@@ -236,6 +249,7 @@ class JobMessage(BaseModel):
     paddle_angle_label_position: MetricStripPosition | None = None
     portrait_center_gap_ratio: float = Field(default=0.24, ge=0.18, le=0.36)
     include_final_statistics: bool = True
+    include_head_landmarks: bool = True
     export_paddle_angles: bool = False
     paddle_angle_reference: PaddleAngleReference = PaddleAngleReference.BOAT
     attempt: int = 1

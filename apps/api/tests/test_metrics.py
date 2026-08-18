@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from kayak_api.metrics import compute_front_metrics, compute_side_metrics
+from kayak_api.metrics import compute_back_metrics, compute_front_metrics, compute_side_metrics
 from kayak_api.pose import Landmark2D, LandmarkName, PoseFrame, PoseResult
 
 
@@ -36,6 +36,34 @@ def test_front_frame_metrics_have_defined_signs() -> None:
     assert metrics["SHOULDER_TILT"]["value"] == pytest.approx(26.5651)
     assert metrics["TORSO_LATERAL_LEAN"]["value"] == pytest.approx(0)
     assert metrics["HEAD_OFFSET"]["value"] == pytest.approx(0.2236)
+
+
+def test_back_profile_reuses_coronal_metrics_with_distinct_profile() -> None:
+    pose = PoseResult(
+        model_name="test",
+        model_version="1",
+        sample_fps=30,
+        total_decoded_frames=1,
+        frames=(
+            PoseFrame(
+                frame_index=0,
+                timestamp_ms=0,
+                person_confidence=0.9,
+                landmarks=(
+                    landmark(LandmarkName.NOSE, 0.45, 0.18),
+                    landmark(LandmarkName.LEFT_SHOULDER, 0.4, 0.3),
+                    landmark(LandmarkName.RIGHT_SHOULDER, 0.6, 0.3),
+                    landmark(LandmarkName.LEFT_HIP, 0.43, 0.65),
+                    landmark(LandmarkName.RIGHT_HIP, 0.57, 0.65),
+                ),
+            ),
+        ),
+    )
+
+    payload = compute_back_metrics(pose)
+
+    assert payload["profile"] == "BACK"
+    assert payload["frames"][0]["metrics"]["SHOULDER_TILT"]["value"] == pytest.approx(0)
 
 
 def test_stroke_rate_uses_alternating_wrist_height() -> None:

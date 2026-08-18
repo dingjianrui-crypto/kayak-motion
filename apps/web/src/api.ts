@@ -86,6 +86,28 @@ export async function getAnalysis(analysisId: string): Promise<Analysis> {
   return parseResponse<Analysis>(response);
 }
 
+export async function deleteAnalysis(analysisId: string): Promise<void> {
+  const response = await fetch(`/api/v1/analyses/${analysisId}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    await parseResponse<unknown>(response);
+  }
+}
+
+export async function getAnalyses(limit = 10, offset = 0): Promise<Analysis[]> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const response = await fetch(`/api/v1/analyses?${params}`);
+  return parseResponse<Analysis[]>(response);
+}
+
+export function sourceVideoUrl(analysisId: string): string {
+  return `/api/v1/analyses/${analysisId}/source`;
+}
+
 export async function getPose(analysisId: string): Promise<PoseResult> {
   const response = await fetch(`/api/v1/analyses/${analysisId}/pose`);
   return parseResponse<PoseResult>(response);
@@ -107,6 +129,7 @@ export async function createOverlayExport(
   paddleAnglePosition: MetricStripPosition | null,
   portraitCenterGapRatio: number,
   includeFinalStatistics: boolean,
+  includeHeadLandmarks: boolean,
   exportPaddleAngles: boolean,
   paddleAngleReference: PaddleAngleReference,
 ): Promise<OverlayExport> {
@@ -118,6 +141,7 @@ export async function createOverlayExport(
       paddle_angle_label_position: paddleAnglePosition,
       portrait_center_gap_ratio: portraitCenterGapRatio,
       include_final_statistics: includeFinalStatistics,
+      include_head_landmarks: includeHeadLandmarks,
       export_paddle_angles: exportPaddleAngles,
       paddle_angle_reference: paddleAngleReference,
     }),
@@ -133,4 +157,9 @@ export async function getOverlayExport(
     `/api/v1/analyses/${analysisId}/overlay-exports/${exportId}`,
   );
   return parseResponse<OverlayExport>(response);
+}
+
+export async function getOverlayExports(analysisId: string): Promise<OverlayExport[]> {
+  const response = await fetch(`/api/v1/analyses/${analysisId}/overlay-exports`);
+  return parseResponse<OverlayExport[]>(response);
 }

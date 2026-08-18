@@ -5,6 +5,18 @@ from pathlib import Path
 import kayak_api.exporter as exporter
 
 
+class RecordingDraw:
+    def __init__(self) -> None:
+        self.lines: list[tuple[float, ...]] = []
+        self.ellipses: list[tuple[float, ...]] = []
+
+    def line(self, coordinates, **_) -> None:
+        self.lines.append(tuple(coordinates))
+
+    def ellipse(self, coordinates, **_) -> None:
+        self.ellipses.append(tuple(coordinates))
+
+
 def test_overlay_export_preserves_dimensions_audio_and_front_statistics(
     tmp_path: Path,
     monkeypatch,
@@ -147,6 +159,32 @@ def test_metric_strip_positions_are_symmetric_around_video_center() -> None:
     bottom_center = bottom_y + item_height / 2
     video_center = height / 2
     assert video_center - top_center == bottom_center - video_center
+
+
+def test_skeleton_export_can_hide_head_landmarks() -> None:
+    frame = {
+        "landmarks": [
+            {"name": "NOSE", "x": 0.5, "y": 0.1, "confidence": 0.9},
+            {"name": "LEFT_EAR", "x": 0.45, "y": 0.12, "confidence": 0.9},
+            {"name": "RIGHT_EAR", "x": 0.55, "y": 0.12, "confidence": 0.9},
+            {"name": "LEFT_SHOULDER", "x": 0.4, "y": 0.3, "confidence": 0.9},
+            {"name": "RIGHT_SHOULDER", "x": 0.6, "y": 0.3, "confidence": 0.9},
+            {"name": "LEFT_HIP", "x": 0.45, "y": 0.6, "confidence": 0.9},
+            {"name": "RIGHT_HIP", "x": 0.55, "y": 0.6, "confidence": 0.9},
+        ]
+    }
+    draw = RecordingDraw()
+
+    exporter._draw_skeleton(
+        draw,
+        frame,
+        width=100,
+        height=100,
+        include_head_landmarks=False,
+    )
+
+    assert len(draw.ellipses) == 4
+    assert len(draw.lines) == 4
 
 
 def test_portrait_metric_strip_positions_move_closer_to_center() -> None:

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -112,6 +113,13 @@ class LocalBlobStore:
             raise StorageError("Object does not exist")
         raw = await asyncio.to_thread(path.read_text)
         return json.loads(raw)
+
+    async def delete_prefix(self, key_prefix: str) -> None:
+        path = self._path_for(key_prefix)
+        if path.is_dir():
+            await asyncio.to_thread(shutil.rmtree, path)
+        elif path.exists():
+            await asyncio.to_thread(path.unlink)
 
     def _path_for(self, key: str) -> Path:
         candidate = (self.root / key).resolve()

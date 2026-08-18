@@ -23,7 +23,7 @@ class Sam3Client:
         *,
         poll_interval_seconds: float = 1.0,
         timeout_seconds: float = 30.0,
-        job_timeout_seconds: float = 1800.0,
+        job_timeout_seconds: float = 0.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.poll_interval_seconds = poll_interval_seconds
@@ -129,8 +129,12 @@ class Sam3Client:
         return str(job["job_id"])
 
     async def _wait_for_job(self, client: httpx.AsyncClient, job_id: str) -> dict[str, Any]:
-        deadline = time.monotonic() + self.job_timeout_seconds
-        while time.monotonic() < deadline:
+        deadline = (
+            time.monotonic() + self.job_timeout_seconds
+            if self.job_timeout_seconds > 0
+            else None
+        )
+        while deadline is None or time.monotonic() < deadline:
             job = await self._request_json(client, "GET", f"/api/v1/jobs/{job_id}")
             state = job.get("state")
             if state == "completed":
@@ -140,7 +144,9 @@ class Sam3Client:
                 message = error.get("message") if isinstance(error, dict) else None
                 raise Sam3Error(message or f"SAM3 job {state}")
             await asyncio.sleep(self.poll_interval_seconds)
-        raise Sam3Error("SAM3 job timed out")
+        raise Sam3Error(
+            "SAM3 job timed out locally while the remote job may still be running"
+        )
 
     async def _request_json(
         self,

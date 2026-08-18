@@ -1,4 +1,5 @@
-export type ViewType = "FRONT" | "SIDE";
+export type ViewType = "FRONT" | "SIDE" | "BACK" | "AUTO";
+export type EffectiveView = "FRONT" | "SIDE" | "BACK" | "UNKNOWN";
 export type MetricStripPosition = "TOP" | "BOTTOM";
 export type PaddleAngleReference = "BOAT" | "HORIZONTAL" | "VERTICAL";
 export type SegmentationDetectionMode =
@@ -108,7 +109,7 @@ export interface MetricFrame {
 }
 
 export interface MetricResult {
-  profile: "FRONT" | "SIDE";
+  profile: "FRONT" | "SIDE" | "BACK";
   metric_version: string;
   sample_fps: number;
   summary: Record<string, MetricValue>;
@@ -167,6 +168,9 @@ export interface Analysis {
   expected_size_bytes: number;
   actual_size_bytes: number | null;
   declared_view: ViewType;
+  inferred_view: EffectiveView | null;
+  effective_view: EffectiveView | null;
+  view_confidence: number | null;
   status: AnalysisStatus;
   progress_percent: number;
   status_message: string;

@@ -23,6 +23,7 @@ SKELETON_CONNECTIONS = (
     ("LEFT_HIP", "LEFT_KNEE"),
     ("RIGHT_HIP", "RIGHT_KNEE"),
 )
+HEAD_LANDMARKS = {"NOSE", "LEFT_EAR", "RIGHT_EAR"}
 
 
 class OverlayExportError(RuntimeError):
@@ -41,6 +42,7 @@ def render_overlay_video(
     *,
     portrait_center_gap_ratio: float = 0.24,
     include_final_statistics: bool = True,
+    include_head_landmarks: bool = True,
     segmentation_payload: dict[str, Any] | None = None,
     paddle_angle_reference: str = "BOAT",
     paddle_angle_label_position: str | None = None,
@@ -144,7 +146,13 @@ def render_overlay_video(
             image = Image.fromarray(array).copy()
             draw = ImageDraw.Draw(image, "RGBA")
             if pose_frame:
-                _draw_skeleton(draw, pose_frame, width, height)
+                _draw_skeleton(
+                    draw,
+                    pose_frame,
+                    width,
+                    height,
+                    include_head_landmarks=include_head_landmarks,
+                )
                 if metric_frame and metric_payload:
                     _draw_angle_annotations(
                         draw,
@@ -251,6 +259,8 @@ def _draw_skeleton(
     frame: dict[str, Any],
     width: int,
     height: int,
+    *,
+    include_head_landmarks: bool = True,
 ) -> None:
     landmarks = {
         landmark["name"]: landmark
@@ -260,6 +270,10 @@ def _draw_skeleton(
     line_width = max(2, round(min(width, height) / 240))
     radius = max(3, round(min(width, height) / 180))
     for start_name, end_name in SKELETON_CONNECTIONS:
+        if not include_head_landmarks and (
+            start_name in HEAD_LANDMARKS or end_name in HEAD_LANDMARKS
+        ):
+            continue
         start = landmarks.get(start_name)
         end = landmarks.get(end_name)
         if not start or not end:
@@ -282,6 +296,8 @@ def _draw_skeleton(
             width=line_width,
         )
     for landmark in landmarks.values():
+        if not include_head_landmarks and landmark.get("name") in HEAD_LANDMARKS:
+            continue
         confidence = float(landmark.get("confidence", 0))
         if confidence < 0.55:
             continue
